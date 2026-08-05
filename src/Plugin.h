@@ -3,6 +3,7 @@
 #include "PluginInterface.h"
 #include "FlyoutWindow.h"
 #include "NetworkCollector.h"
+#include "PluginSettings.h"
 
 #include <mutex>
 #include <string>
@@ -36,6 +37,7 @@ public:
     void DataRequired() override;
     const wchar_t* GetInfo(PluginInfoIndex index) override;
     void OnInitialize(ITrafficMonitor* app) override;
+    OptionReturn ShowOptionsDialog(void* hParent) override;
 
     const wchar_t* ValueText() const;
     void ToggleFlyout(HWND owner, POINT anchor);
@@ -52,5 +54,5 @@ private:
     mutable std::mutex value_mutex_;
     std::wstring value_text_{L"↑ 0 B/s  ↓ 0 B/s"};
     bool dark_mode_{false};
+    ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
 };
-

@@ -1,11 +1,14 @@
 #pragma once
 
 #include "NetworkModels.h"
+#include "PluginSettings.h"
 
 #include <windows.h>
 #include <objbase.h>
 #include <gdiplus.h>
 #include <mutex>
+#include <unordered_set>
+#include <vector>
 
 class FlyoutWindow final {
 public:
@@ -16,8 +19,31 @@ public:
     void Hide();
     void UpdateSnapshot(ProcessNetworkSnapshot snapshot, bool collector_running, unsigned long error);
     void SetDarkMode(bool dark_mode) { dark_mode_ = dark_mode; }
+    void SetGroupingMode(ProcessGroupingMode mode) { grouping_mode_ = mode; }
 
 private:
+    struct RenderRowItem {
+        bool is_group_header{false};
+        bool has_children{false};
+        bool is_expanded{false};
+        int level{0}; // 0: 顶级/组节点, 1: 二级子进程节点
+        std::wstring group_key;
+
+        std::uint32_t pid{0};
+        std::uint32_t ppid{0};
+        std::wstring name;
+        std::uint64_t creation_time{0};
+        std::uint64_t upload_speed{0};
+        std::uint64_t download_speed{0};
+        std::size_t child_count{0};
+
+        ProcessTreeNode node_data;
+
+        [[nodiscard]] std::uint64_t Total() const {
+            return upload_speed + download_speed;
+        }
+    };
+
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static ATOM EnsureWindowClass();
     void Create(HWND owner);
@@ -29,6 +55,7 @@ private:
     void OnMouseMove(int x, int y);
     void OnLButtonUp();
     void ClampScrollOffset();
+    std::vector<RenderRowItem> FlattenTree(const ProcessTreeSnapshot& tree);
 
     HWND window_{};
     ULONG_PTR gdiplus_token_{};
@@ -45,4 +72,7 @@ private:
     int drag_start_y_{0};
     int drag_start_scroll_{0};
     bool is_paused_{false};
+    ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
+
+    std::unordered_set<std::wstring> expanded_keys_;
 };

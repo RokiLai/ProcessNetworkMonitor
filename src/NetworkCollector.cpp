@@ -1,7 +1,10 @@
 #include "NetworkCollector.h"
 
+#include "DiagnosticLog.h"
 #include "NetworkAlgorithms.h"
 #include "NetworkEventParser.h"
+
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
@@ -9,10 +12,41 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace {
+constexpr GUID kProcessNetworkTraceGuid{
+    0xd791533d, 0x8881, 0x4d46, {0xb6, 0x42, 0x82, 0x7a, 0x7a, 0x30, 0x97, 0x59}};
+
+ULONG StopTraceSession(const std::wstring& session_name) {
+    const std::size_t bytes = sizeof(EVENT_TRACE_PROPERTIES) +
+        (session_name.size() + 1) * sizeof(wchar_t);
+    std::vector<std::byte> buffer(bytes);
+    auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buffer.data());
+    properties->Wnode.BufferSize = static_cast<ULONG>(bytes);
+    properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    std::memcpy(buffer.data() + properties->LoggerNameOffset,
+        session_name.c_str(), (session_name.size() + 1) * sizeof(wchar_t));
+    return ControlTraceW(0, session_name.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+}
+
+std::unordered_map<std::uint32_t, std::uint32_t> GetSystemParentPids() {
+    std::unordered_map<std::uint32_t, std::uint32_t> ppid_map;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        if (Process32FirstW(snapshot, &pe)) {
+            do {
+                ppid_map[pe.th32ProcessID] = pe.th32ParentProcessID;
+            } while (Process32NextW(snapshot, &pe));
+        }
+        CloseHandle(snapshot);
+    }
+    return ppid_map;
+}
+
 std::uint64_t FileTimeValue(const FILETIME& value) {
     ULARGE_INTEGER combined{};
     combined.LowPart = value.dwLowDateTime;
@@ -34,28 +68,29 @@ NetworkCollector::~NetworkCollector() {
 
 void NetworkCollector::Start() {
     if (worker_.joinable()) {
+        DiagnosticLog("collector start skipped: worker is still joinable");
         return;
     }
     stop_requested_ = false;
     running_ = false;
     last_error_ = ERROR_SUCCESS;
     last_snapshot_time_ = std::chrono::steady_clock::now();
+    last_diagnostic_time_ = last_snapshot_time_;
+    events_received_ = 0;
+    events_decoded_ = 0;
     session_name_ = L"ProcessNetworkMonitor-Session";
+    DiagnosticLog(L"collector start requested session=" + session_name_);
     worker_ = std::thread(&NetworkCollector::Run, this);
 }
 
 void NetworkCollector::Stop() {
+    DiagnosticLog("collector stop requested");
     stop_requested_ = true;
     {
         std::scoped_lock lock(session_mutex_);
         if (session_active_) {
-            const std::size_t bytes = sizeof(EVENT_TRACE_PROPERTIES) +
-                (session_name_.size() + 1) * sizeof(wchar_t);
-            std::vector<std::byte> buffer(bytes);
-            auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buffer.data());
-            properties->Wnode.BufferSize = static_cast<ULONG>(bytes);
-            properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-            ControlTraceW(0, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+            const ULONG stop_status = StopTraceSession(session_name_);
+            DiagnosticLogStatus("ControlTrace(STOP) from Stop", stop_status);
         }
     }
     if (worker_.joinable()) {
@@ -64,14 +99,17 @@ void NetworkCollector::Stop() {
     NetworkCollector* expected = this;
     active_collector_.compare_exchange_strong(expected, nullptr);
     running_ = false;
+    DiagnosticLog("collector stopped");
 }
 
 void NetworkCollector::Run() {
+    DiagnosticLog("collector worker entered");
     const std::size_t bytes = sizeof(EVENT_TRACE_PROPERTIES) +
         (session_name_.size() + 1) * sizeof(wchar_t);
     std::vector<std::byte> buffer(bytes);
     auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buffer.data());
     properties->Wnode.BufferSize = static_cast<ULONG>(bytes);
+    properties->Wnode.Guid = kProcessNetworkTraceGuid;
     properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
     properties->Wnode.ClientContext = 1;
     properties->BufferSize = 64;
@@ -85,13 +123,17 @@ void NetworkCollector::Run() {
         session_name_.c_str(), (session_name_.size() + 1) * sizeof(wchar_t));
 
     // 在尝试启动新的跟踪之前，先清理掉上次运行或崩溃残留的同名 Trace
-    ControlTraceW(0, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+    ULONG cleanup_status = StopTraceSession(session_name_);
+    DiagnosticLogStatus("ControlTrace(STOP) before StartTrace", cleanup_status);
 
     TRACEHANDLE session_handle{};
     ULONG status = StartTraceW(&session_handle, session_name_.c_str(), properties);
+    DiagnosticLogStatus("StartTrace", status);
     if (status == ERROR_ALREADY_EXISTS) {
-        ControlTraceW(0, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+        cleanup_status = StopTraceSession(session_name_);
+        DiagnosticLogStatus("ControlTrace(STOP) after already exists", cleanup_status);
         status = StartTraceW(&session_handle, session_name_.c_str(), properties);
+        DiagnosticLogStatus("StartTrace retry", status);
     }
     if (status != ERROR_SUCCESS) {
         last_error_ = status;
@@ -116,6 +158,7 @@ void NetworkCollector::Run() {
     TRACEHANDLE trace_handle = OpenTraceW(&log);
     if (trace_handle == INVALID_PROCESSTRACE_HANDLE) {
         last_error_ = GetLastError();
+        DiagnosticLogStatus("OpenTrace", last_error_.load());
         ControlTraceW(session_handle, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
         std::scoped_lock lock(session_mutex_);
         session_active_ = false;
@@ -124,7 +167,9 @@ void NetworkCollector::Run() {
     }
 
     running_ = true;
+    DiagnosticLog("collector running");
     status = ProcessTrace(&trace_handle, 1, nullptr, nullptr);
+    DiagnosticLogStatus("ProcessTrace returned", status);
     running_ = false;
     CloseTrace(trace_handle);
     ControlTraceW(session_handle, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
@@ -137,6 +182,9 @@ void NetworkCollector::Run() {
         session_active_ = false;
     }
     active_collector_ = nullptr;
+    DiagnosticLog("collector worker exited received=" + std::to_string(events_received_.load()) +
+        " decoded=" + std::to_string(events_decoded_.load()) +
+        " last_error=" + std::to_string(last_error_.load()));
 }
 
 void WINAPI NetworkCollector::EventRecordCallback(EVENT_RECORD* event) {
@@ -147,10 +195,12 @@ void WINAPI NetworkCollector::EventRecordCallback(EVENT_RECORD* event) {
 }
 
 void NetworkCollector::HandleEvent(const EVENT_RECORD& event) {
+    ++events_received_;
     const auto decoded = DecodeNetworkEvent(event);
     if (!decoded) {
         return;
     }
+    ++events_decoded_;
 
     std::scoped_lock lock(counters_mutex_);
     Counters& counters = counters_[decoded->pid];
@@ -161,7 +211,7 @@ void NetworkCollector::HandleEvent(const EVENT_RECORD& event) {
 
 NetworkCollector::ProcessIdentity NetworkCollector::ResolveProcessIdentity(std::uint32_t pid) {
     if (pid == 4) {
-        return {L"System", 0};
+        return {L"System", 0, 0};
     }
 
     HANDLE raw_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -169,7 +219,7 @@ NetworkCollector::ProcessIdentity NetworkCollector::ResolveProcessIdentity(std::
         if (auto found = process_identities_.find(pid); found != process_identities_.end()) {
             return found->second;
         }
-        return {L"PID " + std::to_wstring(pid), 0};
+        return {L"PID " + std::to_wstring(pid), 0, 0};
     }
     std::unique_ptr<void, decltype(&CloseHandle)> process(raw_process, CloseHandle);
 
@@ -191,7 +241,7 @@ NetworkCollector::ProcessIdentity NetworkCollector::ResolveProcessIdentity(std::
         name = separator == std::wstring::npos ? full_path : full_path.substr(separator + 1);
     }
 
-    ProcessIdentity identity{std::move(name), creation_time};
+    ProcessIdentity identity{std::move(name), creation_time, 0};
     process_identities_[pid] = identity;
     return identity;
 }
@@ -243,6 +293,8 @@ ProcessNetworkSnapshot NetworkCollector::TakeSnapshot() {
         }
     }
 
+    const auto ppid_map = GetSystemParentPids();
+
     ProcessNetworkSnapshot snapshot;
     snapshot.reserve(smooth_history_.size());
     for (const auto& [pid, state] : smooth_history_) {
@@ -252,8 +304,13 @@ ProcessNetworkSnapshot NetworkCollector::TakeSnapshot() {
             continue;
         }
         ProcessIdentity identity = ResolveProcessIdentity(pid);
+        auto ppid_it = ppid_map.find(pid);
+        std::uint32_t ppid = (ppid_it != ppid_map.end()) ? ppid_it->second : 0;
+        identity.ppid = ppid;
+        process_identities_[pid].ppid = ppid;
+
         snapshot.push_back(ProcessNetworkRate{
-            pid, std::move(identity.name), identity.creation_time, up, down});
+            pid, ppid, std::move(identity.name), identity.creation_time, up, down});
     }
 
     std::unordered_map<std::uint32_t, std::size_t> previous_ranks;
@@ -270,6 +327,14 @@ ProcessNetworkSnapshot NetworkCollector::TakeSnapshot() {
     }
     for (std::size_t index = 0; index < snapshot.size(); ++index) {
         smooth_history_[snapshot[index].pid].last_rank = index;
+    }
+    if (now - last_diagnostic_time_ >= std::chrono::seconds(60)) {
+        last_diagnostic_time_ = now;
+        DiagnosticLog("collector health running=" + std::to_string(running_.load() ? 1 : 0) +
+            " error=" + std::to_string(last_error_.load()) +
+            " received=" + std::to_string(events_received_.load()) +
+            " decoded=" + std::to_string(events_decoded_.load()) +
+            " active_processes=" + std::to_string(snapshot.size()));
     }
     return snapshot;
 }

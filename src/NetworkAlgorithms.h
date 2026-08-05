@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NetworkModels.h"
+#include "PluginSettings.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,3 +14,7 @@ void ApplyStableRanking(
     ProcessNetworkSnapshot& snapshot,
     const std::unordered_map<std::uint32_t, std::size_t>& previous_ranks,
     double overtake_ratio = 1.15);
+
+[[nodiscard]] ProcessTreeSnapshot BuildProcessTree(
+    const ProcessNetworkSnapshot& snapshot,
+    ProcessGroupingMode mode = ProcessGroupingMode::Automatic);

@@ -2,6 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 
 double BytesPerSecond(std::uint64_t bytes, double elapsed_seconds) {
     if (elapsed_seconds <= 0.0) {
@@ -62,4 +68,144 @@ void ApplyStableRanking(
             --current;
         }
     }
+}
+
+namespace {
+std::wstring ToLower(std::wstring_view str) {
+    std::wstring result(str);
+    for (auto& ch : result) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    return result;
+}
+
+void SortTreeNodes(ProcessTreeSnapshot& nodes) {
+    for (auto& node : nodes) {
+        if (!node.children.empty()) {
+            SortTreeNodes(node.children);
+        }
+    }
+    std::ranges::sort(nodes, [](const ProcessTreeNode& a, const ProcessTreeNode& b) {
+        if (a.Total() != b.Total()) {
+            return a.Total() > b.Total();
+        }
+        return a.name < b.name;
+    });
+}
+} // namespace
+
+ProcessTreeSnapshot BuildProcessTree(const ProcessNetworkSnapshot& snapshot, ProcessGroupingMode mode) {
+    if (snapshot.empty()) {
+        return {};
+    }
+
+    std::vector<ProcessTreeNode> raw_nodes;
+    raw_nodes.reserve(snapshot.size());
+    std::unordered_map<std::uint32_t, std::size_t> pid_to_index;
+
+    for (std::size_t i = 0; i < snapshot.size(); ++i) {
+        const auto& item = snapshot[i];
+        ProcessTreeNode node;
+        node.pid = item.pid;
+        node.ppid = item.ppid;
+        node.name = item.name;
+        node.process_creation_time = item.process_creation_time;
+        node.upload_bytes_per_second = item.upload_bytes_per_second;
+        node.download_bytes_per_second = item.download_bytes_per_second;
+        node.is_group_header = false;
+        node.group_key = L"pid:" + std::to_wstring(node.pid) + L":" + std::to_wstring(node.process_creation_time);
+
+        raw_nodes.push_back(std::move(node));
+        pid_to_index[item.pid] = i;
+    }
+
+    if (mode == ProcessGroupingMode::None) {
+        SortTreeNodes(raw_nodes);
+        return raw_nodes;
+    }
+
+    if (mode == ProcessGroupingMode::SameName) {
+        std::map<std::wstring, std::vector<ProcessTreeNode>> name_groups;
+        for (auto& node : raw_nodes) {
+            name_groups[ToLower(node.name)].push_back(std::move(node));
+        }
+        ProcessTreeSnapshot result;
+        for (auto& [lower_name, group_nodes] : name_groups) {
+            if (group_nodes.size() == 1) {
+                result.push_back(std::move(group_nodes[0]));
+            } else {
+                ProcessTreeNode group_header;
+                group_header.is_group_header = true;
+                group_header.name = group_nodes[0].name;
+                group_header.group_key = L"group:" + lower_name;
+                group_header.children = std::move(group_nodes);
+                result.push_back(std::move(group_header));
+            }
+        }
+        SortTreeNodes(result);
+        return result;
+    }
+
+    std::vector<bool> has_parent(raw_nodes.size(), false);
+    for (std::size_t i = 0; i < raw_nodes.size(); ++i) {
+        std::uint32_t ppid = raw_nodes[i].ppid;
+        if (ppid != 0 && ppid != raw_nodes[i].pid) {
+            auto it = pid_to_index.find(ppid);
+            if (it != pid_to_index.end()) {
+                std::size_t parent_idx = it->second;
+                if (raw_nodes[parent_idx].process_creation_time <= raw_nodes[i].process_creation_time ||
+                    raw_nodes[parent_idx].process_creation_time == 0) {
+                    has_parent[i] = true;
+                }
+            }
+        }
+    }
+
+    std::unordered_map<std::size_t, std::vector<ProcessTreeNode>> children_map;
+    for (std::size_t i = 0; i < raw_nodes.size(); ++i) {
+        if (has_parent[i]) {
+            std::size_t parent_idx = pid_to_index[raw_nodes[i].ppid];
+            children_map[parent_idx].push_back(raw_nodes[i]);
+        }
+    }
+
+    std::vector<ProcessTreeNode> unparented_nodes;
+    for (std::size_t i = 0; i < raw_nodes.size(); ++i) {
+        ProcessTreeNode node = raw_nodes[i];
+        if (auto it = children_map.find(i); it != children_map.end()) {
+            node.children = std::move(it->second);
+        }
+        if (!has_parent[i]) {
+            unparented_nodes.push_back(std::move(node));
+        }
+    }
+
+    if (mode == ProcessGroupingMode::ProcessTree) {
+        SortTreeNodes(unparented_nodes);
+        return unparented_nodes;
+    }
+
+    std::map<std::wstring, std::vector<ProcessTreeNode>> name_groups;
+    for (auto& node : unparented_nodes) {
+        name_groups[ToLower(node.name)].push_back(std::move(node));
+    }
+
+    ProcessTreeSnapshot result;
+    for (auto& [lower_name, group_nodes] : name_groups) {
+        if (group_nodes.size() == 1 && group_nodes[0].children.empty()) {
+            result.push_back(std::move(group_nodes[0]));
+        } else if (group_nodes.size() == 1 && !group_nodes[0].children.empty()) {
+            result.push_back(std::move(group_nodes[0]));
+        } else {
+            ProcessTreeNode group_header;
+            group_header.is_group_header = true;
+            group_header.name = group_nodes[0].name;
+            group_header.group_key = L"group:" + lower_name;
+            group_header.children = std::move(group_nodes);
+            result.push_back(std::move(group_header));
+        }
+    }
+
+    SortTreeNodes(result);
+    return result;
 }
