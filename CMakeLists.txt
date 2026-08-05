@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ProcessNetworkMonitor VERSION 0.1.0 LANGUAGES CXX)
+project(ProcessNetworkMonitor VERSION 0.2.0 LANGUAGES CXX)
 
 add_library(ProcessNetworkMonitor SHARED
     src/Plugin.cpp
