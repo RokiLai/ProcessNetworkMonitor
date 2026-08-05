@@ -1,4 +1,5 @@
 #include "FlyoutWindow.h"
+#include "NetworkAlgorithms.h"
 
 #include <dwmapi.h>
 #include <uxtheme.h>
@@ -7,6 +8,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cwchar>
+#include <mutex>
 #include <string>
 
 using namespace Gdiplus;
@@ -40,6 +42,51 @@ std::wstring FormatSpeed(std::uint64_t bytes) {
 }
 
 } // namespace
+
+std::vector<FlyoutWindow::RenderRowItem> FlyoutWindow::FlattenTree(const ProcessTreeSnapshot& tree) {
+    std::vector<RenderRowItem> rows;
+    for (const auto& node : tree) {
+        RenderRowItem row;
+        row.is_group_header = node.is_group_header;
+        row.has_children = !node.children.empty();
+        row.group_key = node.group_key;
+        row.is_expanded = expanded_keys_.contains(node.group_key);
+        row.level = 0;
+        row.pid = node.pid;
+        row.ppid = node.ppid;
+        row.name = node.name;
+        row.creation_time = node.process_creation_time;
+        row.upload_speed = node.TotalUpload();
+        row.download_speed = node.TotalDownload();
+        row.child_count = node.children.size();
+        row.node_data = node;
+
+        rows.push_back(row);
+
+        if (row.has_children && row.is_expanded) {
+            for (const auto& child : node.children) {
+                RenderRowItem child_row;
+                child_row.is_group_header = child.is_group_header;
+                child_row.has_children = !child.children.empty();
+                child_row.group_key = child.group_key;
+                child_row.is_expanded = expanded_keys_.contains(child.group_key);
+                child_row.level = 1;
+                child_row.pid = child.pid;
+                child_row.ppid = child.ppid;
+                child_row.name = child.name;
+                child_row.creation_time = child.process_creation_time;
+                child_row.upload_speed = child.TotalUpload();
+                child_row.download_speed = child.TotalDownload();
+                child_row.child_count = child.children.size();
+                child_row.node_data = child;
+
+                rows.push_back(child_row);
+            }
+        }
+    }
+    return rows;
+}
+
 
 FlyoutWindow::FlyoutWindow() {
     GdiplusStartupInput input;
@@ -129,9 +176,6 @@ void FlyoutWindow::OnMouseWheel(short delta) {
 }
 
 void FlyoutWindow::OnLButtonDown(int x, int y) {
-    if (max_scroll_offset_ <= 0) {
-        return;
-    }
     const int list_top = kHeaderHeight + kColumnHeaderHeight;
     RECT client_rect{};
     GetClientRect(window_, &client_rect);
@@ -139,7 +183,7 @@ void FlyoutWindow::OnLButtonDown(int x, int y) {
 
     const float track_x = static_cast<float>(client_rect.right - 10);
 
-    if (x >= track_x - 2 && x <= client_rect.right && y >= list_top && y <= client_rect.bottom - 4) {
+    if (max_scroll_offset_ > 0 && x >= track_x - 2 && x <= client_rect.right && y >= list_top && y <= client_rect.bottom - 4) {
         const float track_y = static_cast<float>(list_top + 2);
         const float track_h = static_cast<float>(list_height - 4);
         const int total_content_height = max_scroll_offset_ + list_height;
@@ -157,6 +201,32 @@ void FlyoutWindow::OnLButtonDown(int x, int y) {
             scroll_offset_ = static_cast<int>(ratio * max_scroll_offset_);
             ClampScrollOffset();
             InvalidateRect(window_, nullptr, FALSE);
+        }
+        return;
+    }
+
+    if (y >= list_top && y <= client_rect.bottom - 4) {
+        ProcessNetworkSnapshot snapshot;
+        {
+            std::scoped_lock lock(snapshot_mutex_);
+            snapshot = snapshot_;
+        }
+        auto tree = BuildProcessTree(snapshot, grouping_mode_);
+        auto rows = FlattenTree(tree);
+
+        const int content_y = (y - list_top) + scroll_offset_;
+        const std::size_t index = static_cast<std::size_t>(content_y / kRowHeight);
+
+        if (index < rows.size()) {
+            const auto& row = rows[index];
+            if (row.has_children) {
+                if (expanded_keys_.contains(row.group_key)) {
+                    expanded_keys_.erase(row.group_key);
+                } else {
+                    expanded_keys_.insert(row.group_key);
+                }
+                InvalidateRect(window_, nullptr, FALSE);
+            }
         }
     }
 }
@@ -318,11 +388,13 @@ void FlyoutWindow::Paint(HWND window) {
 
     StringFormat right_sf;
     right_sf.SetAlignment(StringAlignmentFar);
+    const auto tree = BuildProcessTree(snapshot, grouping_mode_);
+    const auto rows = FlattenTree(tree);
     std::wstring count_str = is_paused
         ? L"⏸️ 已暂停刷新"
-        : (std::to_wstring(snapshot.size()) + L" 个进程");
+        : (tree.empty() ? L"0 个活跃进程" : (std::to_wstring(tree.size()) + L" 个应用/组"));
 
-    g.DrawString(count_str.c_str(), -1, &sub_font, RectF(static_cast<float>(width - 180), 12.0f, 164.0f, 24.0f), &right_sf, is_paused ? &paused_brush : &text_muted);
+    g.DrawString(count_str.c_str(), -1, &sub_font, RectF(static_cast<float>(width - 200), 12.0f, 184.0f, 24.0f), &right_sf, is_paused ? &paused_brush : &text_muted);
 
     g.DrawLine(&grid_pen, 0, kHeaderHeight, width, kHeaderHeight);
 
@@ -340,8 +412,9 @@ void FlyoutWindow::Paint(HWND window) {
     // 3. 列表内容绘制区 (y = 82 起)
     const int list_top = kHeaderHeight + kColumnHeaderHeight;
     const int list_height = height - list_top - 4;
-    const int total_content_height = collector_running && !snapshot.empty()
-        ? static_cast<int>(snapshot.size()) * kRowHeight
+
+    const int total_content_height = collector_running && !rows.empty()
+        ? static_cast<int>(rows.size()) * kRowHeight
         : kRowHeight;
 
     max_scroll_offset_ = std::max(0, total_content_height - list_height);
@@ -354,46 +427,93 @@ void FlyoutWindow::Paint(HWND window) {
 
     if (!collector_running) {
         SolidBrush alert_brush(dark_mode_ ? Color(255, 240, 150, 70) : Color(255, 190, 80, 0));
-        const std::wstring error_text = L"⚠️ ETW 采集器未启动，错误代码：" +
-            std::to_wstring(collector_error);
+        std::wstring error_text;
+        if (collector_error == ERROR_IO_PENDING || collector_error == ERROR_SUCCESS) {
+            error_text = L"⏳ ETW 采集器正在启动…";
+        } else if (collector_error == ERROR_ACCESS_DENIED || collector_error == 1314 /* ERROR_PRIVILEGE_NOT_HELD */) {
+            error_text = L"⚠️ 权限不足 (" + std::to_wstring(collector_error) + L")：网络采集需要管理员权限，请以管理员运行 TrafficMonitor";
+        } else if (collector_error == ERROR_ALREADY_EXISTS) {
+            error_text = L"⚠️ 会话冲突 (183)：请尝试重启软件清理残留 ETW 跟踪";
+        } else if (collector_error == 1450 /* ERROR_NO_SYSTEM_RESOURCES */) {
+            error_text = L"⚠️ 系统资源不足 (1450)：ETW 缓冲区或全局 Trace 会话已达限制";
+        } else {
+            error_text = L"⚠️ ETW 采集器已停止，代码：" + std::to_wstring(collector_error);
+        }
         g.DrawString(error_text.c_str(), -1, &sub_font,
             PointF(16.0f, static_cast<float>(list_top + 10)), &alert_brush);
-    } else if (snapshot.empty()) {
+    } else if (rows.empty()) {
         g.DrawString(L"正在实时监听网络活动…", -1, &sub_font, PointF(16.0f, static_cast<float>(list_top + 10)), &text_muted);
     } else {
-        const auto maximum = std::ranges::max_element(snapshot, {}, &ProcessNetworkRate::Total);
-        const std::uint64_t max_rate = std::max<std::uint64_t>(1, maximum->Total());
+        std::uint64_t max_rate = 1;
+        for (const auto& row : rows) {
+            max_rate = std::max(max_rate, row.Total());
+        }
+
         StringFormat left_ellipsis;
         left_ellipsis.SetTrimming(StringTrimmingEllipsisCharacter);
         left_ellipsis.SetFormatFlags(StringFormatFlagsNoWrap);
 
-        for (size_t i = 0; i < snapshot.size(); ++i) {
+        Pen tree_pen(dark_mode_ ? Color(255, 80, 80, 85) : Color(255, 190, 190, 195), 1.2f);
+
+        for (size_t i = 0; i < rows.size(); ++i) {
             const int row_y = list_top + static_cast<int>(i) * kRowHeight - scroll_offset_;
             if (row_y + kRowHeight < list_top || row_y > list_top + list_height) {
                 continue;
             }
 
-            const auto& process = snapshot[i];
+            const auto& row = rows[i];
 
             if (i % 2 == 1) {
                 SolidBrush alt_bg(dark_mode_ ? Color(255, 38, 40, 44) : Color(255, 248, 249, 252));
                 g.FillRectangle(&alt_bg, 1, row_y, width - 2, kRowHeight);
             }
 
-            // 进程名
-            RectF name_rect(16.0f, static_cast<float>(row_y + 8), 180.0f, 26.0f);
-            g.DrawString(process.name.c_str(), -1, &cell_font, name_rect, &left_ellipsis, &text_primary);
+            // 展开/折叠指示图标或层级树枝绘制
+            float name_x = 16.0f;
+            if (row.level == 0) {
+                if (row.has_children) {
+                    name_x = 26.0f;
+                    if (row.is_expanded) {
+                        PointF arrow_pts[3] = {
+                            {12.0f, static_cast<float>(row_y + 19)},
+                            {20.0f, static_cast<float>(row_y + 19)},
+                            {16.0f, static_cast<float>(row_y + 24)}
+                        };
+                        g.FillPolygon(&text_muted, arrow_pts, 3);
+                    } else {
+                        PointF arrow_pts[3] = {
+                            {13.0f, static_cast<float>(row_y + 16)},
+                            {13.0f, static_cast<float>(row_y + 24)},
+                            {18.0f, static_cast<float>(row_y + 20)}
+                        };
+                        g.FillPolygon(&text_muted, arrow_pts, 3);
+                    }
+                }
+            } else if (row.level == 1) {
+                name_x = 36.0f;
+                // 画树分支 L-shape 线
+                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y), 20.0f, static_cast<float>(row_y + 20));
+                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y + 20), 30.0f, static_cast<float>(row_y + 20));
+            }
+
+            // 进程名显示
+            std::wstring display_name = row.name;
+            if (row.has_children) {
+                display_name += L" (" + std::to_wstring(row.child_count) + L")";
+            }
+            RectF name_rect(name_x, static_cast<float>(row_y + 8), 180.0f - (name_x - 16.0f), 26.0f);
+            g.DrawString(display_name.c_str(), -1, &cell_font, name_rect, &left_ellipsis, &text_primary);
 
             // PID
-            std::wstring pid_str = std::to_wstring(process.pid);
+            std::wstring pid_str = row.is_group_header ? L"—" : std::to_wstring(row.pid);
             g.DrawString(pid_str.c_str(), -1, &sub_font, PointF(205.0f, static_cast<float>(row_y + 10)), &text_muted);
 
             // 下载速率
-            const std::wstring down_text = FormatSpeed(process.download_bytes_per_second);
+            const std::wstring down_text = FormatSpeed(row.download_speed);
             g.DrawString(down_text.c_str(), -1, &speed_font, RectF(255.0f, static_cast<float>(row_y + 8), 140.0f, 26.0f), &right_sf, &down_text_brush);
 
             // 上传速率
-            const std::wstring up_text = FormatSpeed(process.upload_bytes_per_second);
+            const std::wstring up_text = FormatSpeed(row.upload_speed);
             g.DrawString(up_text.c_str(), -1, &speed_font, RectF(400.0f, static_cast<float>(row_y + 8), 134.0f, 26.0f), &right_sf, &up_text_brush);
 
             // 流量占比指示条
@@ -403,7 +523,7 @@ void FlyoutWindow::Paint(HWND window) {
             float bar_h = 3.5f;
 
             float fill_ratio = std::clamp(
-                static_cast<float>(process.Total()) / static_cast<float>(max_rate), 0.0f, 1.0f);
+                static_cast<float>(row.Total()) / static_cast<float>(max_rate), 0.0f, 1.0f);
             float fill_w = std::max(3.5f, bar_w * fill_ratio);
 
             Color fill_color(255, GetRValue(accent_color_), GetGValue(accent_color_), GetBValue(accent_color_));
@@ -456,13 +576,15 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
     const int content_y = (y - list_top) + scroll_offset_;
     const std::size_t index = static_cast<std::size_t>(content_y / kRowHeight);
 
-    ProcessNetworkRate selected;
+    RenderRowItem selected;
     {
         std::scoped_lock lock(snapshot_mutex_);
-        if (index >= snapshot_.size()) {
+        auto tree = BuildProcessTree(snapshot_, grouping_mode_);
+        auto rows = FlattenTree(tree);
+        if (index >= rows.size()) {
             return;
         }
-        selected = snapshot_[index];
+        selected = rows[index];
         is_paused_ = true; // 暂停数据刷新
     }
 
@@ -470,7 +592,6 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         InvalidateRect(window_, nullptr, FALSE);
     }
 
-    // 保证离开右键函数时恢复刷新
     struct PauseGuard {
         std::mutex& mutex;
         bool& paused_ref;
@@ -484,7 +605,7 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
                 InvalidateRect(wnd, nullptr, FALSE);
             }
         }
-    } pause_guard{snapshot_mutex_, is_paused_, window_};
+    } pause_guard{this->snapshot_mutex_, this->is_paused_, window};
 
     constexpr UINT_PTR kCmdOpenFileLocation = 1;
     constexpr UINT_PTR kCmdTerminateProcess = 2;
@@ -494,13 +615,18 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         return;
     }
 
-    const bool is_system_or_self = selected.pid <= 4 || selected.pid == GetCurrentProcessId();
+    const bool is_group = selected.is_group_header;
+    const bool is_system_or_self = !is_group && (selected.pid <= 4 || selected.pid == GetCurrentProcessId());
 
-    AppendMenuW(menu, is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
+    AppendMenuW(menu, is_group || is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
         kCmdOpenFileLocation, L"打开文件位置");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    std::wstring terminate_title = is_group
+        ? (L"结束进程组 (" + std::to_wstring(selected.child_count) + L" 个进程)…")
+        : L"结束进程…";
     AppendMenuW(menu, is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
-        kCmdTerminateProcess, L"结束进程…");
+        kCmdTerminateProcess, terminate_title.c_str());
 
     POINT screen_point{x, y};
     ClientToScreen(window, &screen_point);
@@ -509,7 +635,7 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         screen_point.x, screen_point.y, 0, window, nullptr);
     DestroyMenu(menu);
 
-    if (command == kCmdOpenFileLocation) {
+    if (command == kCmdOpenFileLocation && !is_group) {
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, selected.pid);
         if (!process) {
             const std::wstring error = L"无法打开该进程。错误代码：" +
@@ -535,8 +661,8 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         const wchar_t* actual_name = wcsrchr(path, L'\\');
         actual_name = actual_name ? actual_name + 1 : path;
         const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
-        const bool creation_time_changed = selected.process_creation_time == 0 ||
-            FileTimeValue(creation) != selected.process_creation_time;
+        const bool creation_time_changed = selected.creation_time == 0 ||
+            FileTimeValue(creation) != selected.creation_time;
         if (name_changed || creation_time_changed) {
             MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
                 L"打开文件位置已取消", MB_OK | MB_ICONINFORMATION);
@@ -551,55 +677,73 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
             MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
         }
     } else if (command == kCmdTerminateProcess) {
-        const std::wstring prompt = L"确定要结束以下进程吗？\n\n" + selected.name +
-            L"\nPID: " + std::to_wstring(selected.pid) +
-            L"\n\n未保存的数据可能会丢失。";
-        if (MessageBoxW(window, prompt.c_str(), L"确认结束进程",
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
-            return;
-        }
+        if (is_group) {
+            const std::wstring prompt = L"确定要结束该组包含的全部 " + std::to_wstring(selected.child_count) +
+                L" 个进程吗？\n\n应用名称: " + selected.name + L"\n\n未保存的数据可能会丢失。";
+            if (MessageBoxW(window, prompt.c_str(), L"确认结束进程组",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
+                return;
+            }
 
-        HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-            FALSE, selected.pid);
-        if (!process) {
-            const std::wstring error = L"无法打开该进程。错误代码：" +
-                std::to_wstring(GetLastError());
-            MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
-            return;
-        }
+            for (const auto& child : selected.node_data.children) {
+                if (child.pid <= 4 || child.pid == GetCurrentProcessId()) continue;
+                HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, child.pid);
+                if (hProc) {
+                    TerminateProcess(hProc, 1);
+                    CloseHandle(hProc);
+                }
+            }
+        } else {
+            const std::wstring prompt = L"确定要结束以下进程吗？\n\n" + selected.name +
+                L"\nPID: " + std::to_wstring(selected.pid) +
+                L"\n\n未保存的数据可能会丢失。";
+            if (MessageBoxW(window, prompt.c_str(), L"确认结束进程",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
+                return;
+            }
 
-        wchar_t path[32768]{};
-        DWORD path_length = static_cast<DWORD>(_countof(path));
-        FILETIME creation{}, exit{}, kernel{}, user{};
-        if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
-            !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-            const DWORD error_code = GetLastError();
+            HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                FALSE, selected.pid);
+            if (!process) {
+                const std::wstring error = L"无法打开该进程。错误代码：" +
+                    std::to_wstring(GetLastError());
+                MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+                return;
+            }
+
+            wchar_t path[32768]{};
+            DWORD path_length = static_cast<DWORD>(_countof(path));
+            FILETIME creation{}, exit{}, kernel{}, user{};
+            if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
+                !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
+                const DWORD error_code = GetLastError();
+                CloseHandle(process);
+                const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
+                    std::to_wstring(error_code);
+                MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
+                return;
+            }
+
+            const wchar_t* actual_name = wcsrchr(path, L'\\');
+            actual_name = actual_name ? actual_name + 1 : path;
+            const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
+            const bool creation_time_changed = selected.creation_time == 0 ||
+                FileTimeValue(creation) != selected.creation_time;
+            if (name_changed || creation_time_changed) {
+                CloseHandle(process);
+                MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
+                    L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+
+            const BOOL terminated = TerminateProcess(process, 1);
+            const DWORD error_code = terminated ? ERROR_SUCCESS : GetLastError();
             CloseHandle(process);
-            const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
-                std::to_wstring(error_code);
-            MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
-            return;
-        }
-
-        const wchar_t* actual_name = wcsrchr(path, L'\\');
-        actual_name = actual_name ? actual_name + 1 : path;
-        const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
-        const bool creation_time_changed = selected.process_creation_time == 0 ||
-            FileTimeValue(creation) != selected.process_creation_time;
-        if (name_changed || creation_time_changed) {
-            CloseHandle(process);
-            MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
-                L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-
-        const BOOL terminated = TerminateProcess(process, 1);
-        const DWORD error_code = terminated ? ERROR_SUCCESS : GetLastError();
-        CloseHandle(process);
-        if (!terminated) {
-            const std::wstring error = L"无法结束该进程。错误代码：" +
-                std::to_wstring(error_code);
-            MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+            if (!terminated) {
+                const std::wstring error = L"无法结束该进程。错误代码：" +
+                    std::to_wstring(error_code);
+                MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+            }
         }
     }
 }

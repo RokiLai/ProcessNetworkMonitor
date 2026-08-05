@@ -38,6 +38,7 @@ private:
     struct ProcessIdentity {
         std::wstring name;
         std::uint64_t creation_time{};
+        std::uint32_t ppid{};
     };
 
     struct SmoothState {
@@ -59,6 +60,8 @@ private:
     std::atomic_bool stop_requested_{false};
     std::atomic_bool running_{false};
     std::atomic_ulong last_error_{ERROR_SUCCESS};
+    std::atomic_uint64_t events_received_{};
+    std::atomic_uint64_t events_decoded_{};
 
     std::mutex session_mutex_;
     bool session_active_{};
@@ -66,6 +69,7 @@ private:
 
     std::unordered_map<std::uint32_t, SmoothState> smooth_history_;
     std::chrono::steady_clock::time_point last_snapshot_time_{};
+    std::chrono::steady_clock::time_point last_diagnostic_time_{};
 
     static std::atomic<NetworkCollector*> active_collector_;
 };

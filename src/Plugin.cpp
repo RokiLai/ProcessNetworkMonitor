@@ -1,8 +1,12 @@
 #include "Plugin.h"
+#include "DiagnosticLog.h"
+#include "SettingsDialog.h"
 
 #include <array>
 
-ProcessNetworkPlugin::ProcessNetworkPlugin() : item_(*this) {}
+ProcessNetworkPlugin::ProcessNetworkPlugin() : item_(*this) {
+    DiagnosticLog("plugin instance constructed version=0.3.1");
+}
 
 ProcessNetworkPlugin& ProcessNetworkPlugin::Instance() {
     static ProcessNetworkPlugin instance;
@@ -14,8 +18,24 @@ IPluginItem* ProcessNetworkPlugin::GetItem(int index) {
 }
 
 void ProcessNetworkPlugin::OnInitialize(ITrafficMonitor* app) {
+    DiagnosticLog(L"plugin OnInitialize log=" + DiagnosticLogPath());
     app_ = app;
+    grouping_mode_ = LoadProcessGroupingMode();
+    flyout_.SetGroupingMode(grouping_mode_);
     collector_.Start();
+}
+
+ITMPlugin::OptionReturn ProcessNetworkPlugin::ShowOptionsDialog(void* hParent) {
+    unsigned int retention_days = DiagnosticLogRetentionDays();
+    const bool changed = ShowSettingsDialog(
+        static_cast<HWND>(hParent), grouping_mode_, retention_days);
+    if (changed) {
+        flyout_.SetGroupingMode(grouping_mode_);
+        DiagnosticLog("settings changed grouping=" +
+            std::to_string(static_cast<int>(grouping_mode_)) +
+            " retention_days=" + std::to_string(retention_days));
+    }
+    return changed ? OR_OPTION_CHANGED : OR_OPTION_UNCHANGED;
 }
 
 void ProcessNetworkPlugin::DataRequired() {
@@ -45,6 +65,10 @@ const wchar_t* ProcessNetworkPlugin::ValueText() const {
 }
 
 void ProcessNetworkPlugin::ToggleFlyout(HWND owner, POINT anchor) {
+    if (!collector_.IsRunning() && (collector_.LastError() == ERROR_SUCCESS || collector_.LastError() == ERROR_IO_PENDING)) {
+        collector_.Start();
+    }
+    flyout_.UpdateSnapshot(collector_.TakeSnapshot(), collector_.IsRunning(), collector_.LastError());
     COLORREF accent = app_ ? app_->GetThemeColor() : RGB(0, 120, 212);
     flyout_.Toggle(owner, anchor, dark_mode_, accent);
 }
@@ -55,7 +79,7 @@ const wchar_t* ProcessNetworkPlugin::GetInfo(PluginInfoIndex index) {
         L"在任务栏显示总网速，点击查看各应用实时网络占用。",
         L"RokiLai",
         L"Copyright (C) 2026",
-        L"0.3.0",
+        L"0.3.1",
         L"https://github.com/RokiLai/ProcessNetworkMonitor"
     };
     return index >= 0 && index < TMI_MAX ? info[static_cast<size_t>(index)] : L"";

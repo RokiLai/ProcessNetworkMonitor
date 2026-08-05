@@ -1,12 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ProcessNetworkMonitor VERSION 0.3.0 LANGUAGES CXX)
+project(ProcessNetworkMonitor VERSION 0.3.1 LANGUAGES CXX)
 
 enable_testing()
 
 add_library(ProcessNetworkMonitor SHARED
+    src/DiagnosticLog.cpp
+    src/DiagnosticLog.h
     src/Plugin.cpp
     src/Plugin.h
+    src/PluginSettings.cpp
+    src/PluginSettings.h
+    src/SettingsDialog.cpp
+    src/SettingsDialog.h
     src/FlyoutWindow.cpp
     src/FlyoutWindow.h
     src/NetworkAlgorithms.cpp
@@ -26,7 +32,7 @@ target_compile_definitions(ProcessNetworkMonitor PRIVATE
     NOMINMAX
 )
 target_include_directories(ProcessNetworkMonitor PRIVATE include src)
-target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme)
+target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme shell32)
 
 if(MSVC)
     target_compile_options(ProcessNetworkMonitor PRIVATE /W4 /permissive- /utf-8 /EHsc)
@@ -40,6 +46,8 @@ set_target_properties(ProcessNetworkMonitor PROPERTIES
 
 add_executable(CollectorSmoke
     tests/CollectorSmoke.cpp
+    src/DiagnosticLog.cpp
+    src/DiagnosticLog.h
     src/NetworkAlgorithms.cpp
     src/NetworkAlgorithms.h
     src/NetworkCollector.cpp
@@ -73,4 +81,22 @@ add_test(NAME NetworkCoreTests COMMAND NetworkCoreTests)
 
 if(MSVC)
     target_compile_options(NetworkCoreTests PRIVATE /W4 /permissive- /utf-8 /EHsc)
+endif()
+
+add_executable(SettingsDialogSmoke
+    tests/SettingsDialogSmoke.cpp
+    src/SettingsDialog.cpp
+    src/SettingsDialog.h
+    src/PluginSettings.cpp
+    src/PluginSettings.h
+    src/DiagnosticLog.cpp
+    src/DiagnosticLog.h
+)
+target_compile_features(SettingsDialogSmoke PRIVATE cxx_std_20)
+target_compile_definitions(SettingsDialogSmoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(SettingsDialogSmoke PRIVATE src)
+target_link_libraries(SettingsDialogSmoke PRIVATE user32 shell32)
+
+if(MSVC)
+    target_compile_options(SettingsDialogSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
 endif()
