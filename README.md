@@ -15,6 +15,13 @@ ProcessNetworkMonitor 是 TrafficMonitor 的 Windows 插件：在任务栏显示
 
 > 按进程采集依赖 Windows 内核 ETW 会话，但正常使用不需要以管理员身份启动 TrafficMonitor。
 
+## 版本状态
+
+- 最新正式版：[`v0.2.0`](https://github.com/RokiLai/ProcessNetworkMonitor/releases/tag/v0.2.0)
+- 当前开发版：`0.3.0`
+
+`0.3.0` 保持原有交互和功能范围不变，重点改进底层可靠性：速率按实际采样间隔换算，EWMA 会适配刷新周期，排名迟滞不再依赖非传递排序比较器；ETW 会话按进程隔离，结束进程前会同时校验映像名称和进程创建时间。
+
 ## 安装
 
 1. 完全退出 TrafficMonitor。
@@ -61,7 +68,9 @@ cmake --build build --config Release --target CollectorSmoke
 
 ## 实现概览
 
-ETW 后台线程接收网络事件并按 PID 累计字节数。TrafficMonitor 调用 `DataRequired` 时，插件生成不可变快照供 UI 使用，不在 UI 路径执行阻塞式采集。任务栏总网速直接读取 TrafficMonitor 的监控值，弹层中的进程速率则来自 ETW，因此两者的统计范围可能受所选网卡和系统网络栈影响而略有差异。
+ETW 后台线程接收网络事件并按 PID 累计字节数。TrafficMonitor 调用 `DataRequired` 时，插件根据两次快照的实际时间间隔换算每秒速率，并生成不可变快照供 UI 使用，不在 UI 路径执行阻塞式采集。任务栏总网速直接读取 TrafficMonitor 的监控值，弹层中的进程速率则来自 ETW，因此两者的统计范围可能受所选网卡和系统网络栈影响而略有差异。
+
+仓库中的 GitHub Actions 会在 x64 和 Win32 架构下构建并运行核心测试；推送 `v*` 标签时还会生成对应架构的 Release DLL 附件。
 
 ## 第三方接口
 
