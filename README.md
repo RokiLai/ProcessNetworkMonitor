@@ -17,15 +17,15 @@ ProcessNetworkMonitor 是 TrafficMonitor 的 Windows 插件：在任务栏显示
 
 ## 版本状态
 
-- 最新正式版：[`v0.2.0`](https://github.com/RokiLai/ProcessNetworkMonitor/releases/tag/v0.2.0)
-- 当前开发版：`0.3.0`
+- 最新正式版：[`v0.3.0`](https://github.com/RokiLai/ProcessNetworkMonitor/releases/tag/v0.3.0)
+- 当前源码版本：`0.3.0`
 
 `0.3.0` 保持原有交互和功能范围不变，重点改进底层可靠性：速率按实际采样间隔换算，EWMA 会适配刷新周期，排名迟滞不再依赖非传递排序比较器；ETW 会话按进程隔离，结束进程前会同时校验映像名称和进程创建时间。
 
 ## 安装
 
 1. 完全退出 TrafficMonitor。
-2. 将 `ProcessNetworkMonitor.dll` 复制到 `TrafficMonitor.exe` 同级的 `plugins` 目录。
+2. 从 Release 下载与 TrafficMonitor 架构一致的 `ProcessNetworkMonitor-x64.dll` 或 `ProcessNetworkMonitor-x86.dll`，复制到 `TrafficMonitor.exe` 同级的 `plugins` 目录；文件名可保留，也可改为 `ProcessNetworkMonitor.dll`。
 3. 正常启动 TrafficMonitor。
 4. 在插件管理中确认 `Process Network Monitor` 已加载。
 5. 在任务栏显示设置中勾选“应用网速”；如需避免重复，可隐藏内置上传、下载项目。
