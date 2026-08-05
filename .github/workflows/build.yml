@@ -47,6 +47,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Prepare release assets
+        run: |
+          mkdir -p release-assets
+          cp artifacts/ProcessNetworkMonitor-x64/ProcessNetworkMonitor.dll \
+            release-assets/ProcessNetworkMonitor-x64.dll
+          cp artifacts/ProcessNetworkMonitor-x86/ProcessNetworkMonitor.dll \
+            release-assets/ProcessNetworkMonitor-x86.dll
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,6 +61,6 @@ jobs:
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --generate-notes
           gh release upload "${GITHUB_REF_NAME}" \
-            "artifacts/ProcessNetworkMonitor-x64/ProcessNetworkMonitor.dll#ProcessNetworkMonitor-x64.dll" \
-            "artifacts/ProcessNetworkMonitor-x86/ProcessNetworkMonitor.dll#ProcessNetworkMonitor-x86.dll" \
+            release-assets/ProcessNetworkMonitor-x64.dll \
+            release-assets/ProcessNetworkMonitor-x86.dll \
             --repo "${GITHUB_REPOSITORY}" --clobber
