@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "DiagnosticLog.h"
 
 #include <windows.h>
 
@@ -80,12 +81,14 @@ int wmain() {
 
     ProcessGroupingMode grouping = ProcessGroupingMode::Automatic;
     unsigned int retention = 7;
-    ShowSettingsDialog(nullptr, grouping, retention);
+    int font_size = kDefaultFlyoutFontSize;
+    std::wstring log_directory = DiagnosticLogDirectory();
+    ShowSettingsDialog(nullptr, grouping, retention, font_size, log_directory);
     observer.join();
 
     std::wcout << L"found=" << found.load()
                << L" combos=" << combo_boxes.load()
                << L" buttons=" << buttons.load()
                << L" bottom_visible=" << bottom_buttons_visible.load() << L'\n';
-    return found && combo_boxes == 2 && buttons >= 6 && bottom_buttons_visible ? 0 : 1;
+    return found && combo_boxes == 3 && buttons >= 6 && bottom_buttons_visible ? 0 : 1;
 }

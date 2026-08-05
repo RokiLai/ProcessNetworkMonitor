@@ -2,91 +2,80 @@
 #include "NetworkAlgorithms.h"
 
 #include <dwmapi.h>
-#include <uxtheme.h>
-#include <gdiplus.h>
-#include <windowsx.h>
 #include <shellapi.h>
-#include <algorithm>
-#include <cwchar>
-#include <mutex>
-#include <string>
+#include <windowsx.h>
 
-using namespace Gdiplus;
+#include <algorithm>
+#include <array>
+#include <iomanip>
+#include <sstream>
 
 namespace {
 constexpr wchar_t kWindowClass[] = L"ProcessNetworkMonitorFlyout";
 constexpr int kWidth = 550;
 constexpr int kHeaderHeight = 44;
 constexpr int kColumnHeaderHeight = 38;
-constexpr int kRowHeight = 44;
+constexpr int kRowHeight = 42;
 
-std::uint64_t FileTimeValue(const FILETIME& value) {
-    ULARGE_INTEGER combined{};
-    combined.LowPart = value.dwLowDateTime;
-    combined.HighPart = value.dwHighDateTime;
-    return combined.QuadPart;
-}
+using namespace Gdiplus;
 
-std::wstring FormatSpeed(std::uint64_t bytes) {
-    constexpr double kib = 1024.0;
-    constexpr double mib = kib * 1024.0;
-    wchar_t buffer[64]{};
-    if (bytes >= static_cast<std::uint64_t>(mib)) {
-        swprintf_s(buffer, L"%.1f MB/s", static_cast<double>(bytes) / mib);
-    } else if (bytes >= 1024) {
-        swprintf_s(buffer, L"%.1f KB/s", static_cast<double>(bytes) / kib);
+std::wstring FormatSpeed(std::uint64_t bytes_per_sec) {
+    if (bytes_per_sec == 0) {
+        return L"0 B/s";
+    }
+    constexpr double kKB = 1024.0;
+    constexpr double kMB = 1024.0 * 1024.0;
+    constexpr double kGB = 1024.0 * 1024.0 * 1024.0;
+
+    const double bytes = static_cast<double>(bytes_per_sec);
+    std::wostringstream oss;
+    oss << std::fixed << std::setprecision(1);
+
+    if (bytes >= kGB) {
+        oss << (bytes / kGB) << L" GB/s";
+    } else if (bytes >= kMB) {
+        oss << (bytes / kMB) << L" MB/s";
+    } else if (bytes >= kKB) {
+        oss << (bytes / kKB) << L" KB/s";
     } else {
-        swprintf_s(buffer, L"%llu B/s", static_cast<unsigned long long>(bytes));
+        oss << bytes_per_sec << L" B/s";
     }
-    return buffer;
+    return oss.str();
 }
 
-} // namespace
-
-std::vector<FlyoutWindow::RenderRowItem> FlyoutWindow::FlattenTree(const ProcessTreeSnapshot& tree) {
-    std::vector<RenderRowItem> rows;
-    for (const auto& node : tree) {
-        RenderRowItem row;
-        row.is_group_header = node.is_group_header;
-        row.has_children = !node.children.empty();
-        row.group_key = node.group_key;
-        row.is_expanded = expanded_keys_.contains(node.group_key);
-        row.level = 0;
-        row.pid = node.pid;
-        row.ppid = node.ppid;
-        row.name = node.name;
-        row.creation_time = node.process_creation_time;
-        row.upload_speed = node.TotalUpload();
-        row.download_speed = node.TotalDownload();
-        row.child_count = node.children.size();
-        row.node_data = node;
-
-        rows.push_back(row);
-
-        if (row.has_children && row.is_expanded) {
-            for (const auto& child : node.children) {
-                RenderRowItem child_row;
-                child_row.is_group_header = child.is_group_header;
-                child_row.has_children = !child.children.empty();
-                child_row.group_key = child.group_key;
-                child_row.is_expanded = expanded_keys_.contains(child.group_key);
-                child_row.level = 1;
-                child_row.pid = child.pid;
-                child_row.ppid = child.ppid;
-                child_row.name = child.name;
-                child_row.creation_time = child.process_creation_time;
-                child_row.upload_speed = child.TotalUpload();
-                child_row.download_speed = child.TotalDownload();
-                child_row.child_count = child.children.size();
-                child_row.node_data = child;
-
-                rows.push_back(child_row);
-            }
+std::wstring GetProcessPathByPid(std::uint32_t pid) {
+    std::wstring result;
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (handle) {
+        std::array<wchar_t, MAX_PATH * 2> buffer{};
+        DWORD size = static_cast<DWORD>(buffer.size());
+        if (QueryFullProcessImageNameW(handle, 0, buffer.data(), &size)) {
+            result.assign(buffer.data(), size);
         }
+        CloseHandle(handle);
     }
-    return rows;
+    return result;
 }
 
+bool OpenFileExplorerAndSelect(const std::wstring& file_path) {
+    if (file_path.empty()) {
+        return false;
+    }
+    const std::wstring param = L"/select,\"" + file_path + L"\"";
+    const HINSTANCE instance = ShellExecuteW(nullptr, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(instance) > 32;
+}
+
+bool TerminateProcessByPid(std::uint32_t pid) {
+    HANDLE handle = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+    if (!handle) {
+        return false;
+    }
+    const bool success = TerminateProcess(handle, 1) != FALSE;
+    CloseHandle(handle);
+    return success;
+}
+} // namespace
 
 FlyoutWindow::FlyoutWindow() {
     GdiplusStartupInput input;
@@ -96,21 +85,51 @@ FlyoutWindow::FlyoutWindow() {
 FlyoutWindow::~FlyoutWindow() {
     if (window_) {
         DestroyWindow(window_);
-        window_ = nullptr;
     }
     if (gdiplus_token_) {
         GdiplusShutdown(gdiplus_token_);
-        gdiplus_token_ = 0;
     }
+}
+
+void FlyoutWindow::SetFontSize(int font_size) {
+    font_size_ = std::clamp(font_size, kMinimumFlyoutFontSize, kMaximumFlyoutFontSize);
+    if (window_) {
+        RECT rect{};
+        GetWindowRect(window_, &rect);
+        const int cur_height = rect.bottom - rect.top;
+        const int new_width = PreferredWidth();
+        SetWindowPos(window_, HWND_TOPMOST, rect.left, rect.top, new_width, cur_height, SWP_NOACTIVATE | SWP_NOMOVE);
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+int FlyoutWindow::HeaderHeight() const {
+    return std::max(kHeaderHeight, font_size_ + 25);
+}
+
+int FlyoutWindow::ColumnHeaderHeight() const {
+    return std::max(kColumnHeaderHeight, font_size_ + 20);
+}
+
+int FlyoutWindow::RowHeight() const {
+    return std::max(kRowHeight, font_size_ + 25);
+}
+
+int FlyoutWindow::PreferredWidth() const {
+    return kWidth + std::max(0, font_size_ - kDefaultFlyoutFontSize) * 22;
 }
 
 bool FlyoutWindow::DetectSystemDarkMode() const {
     DWORD dwValue = 1;
     DWORD dwSize = sizeof(dwValue);
-    if (RegGetValueW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"AppsUseLightTheme",
-        RRF_RT_REG_DWORD, nullptr, &dwValue, &dwSize) == ERROR_SUCCESS) {
+    if (RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &dwValue,
+            &dwSize) == ERROR_SUCCESS) {
         return dwValue == 0;
     }
     return false;
@@ -129,6 +148,20 @@ ATOM FlyoutWindow::EnsureWindowClass() {
     return atom;
 }
 
+void FlyoutWindow::ApplyWindowTheme(HWND window, bool dark_mode) {
+    if (!window) return;
+
+    // 保留 Win11 顺滑圆角 (DWMWCP_ROUND)
+    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+
+    BOOL is_dark = dark_mode ? TRUE : FALSE;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
+
+    COLORREF border_color = dark_mode ? RGB(60, 64, 75) : RGB(210, 215, 225);
+    DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color, sizeof(border_color));
+}
+
 void FlyoutWindow::Create(HWND owner) {
     if (window_ || !EnsureWindowClass()) {
         return;
@@ -141,7 +174,7 @@ void FlyoutWindow::Create(HWND owner) {
         WS_POPUP,
         0,
         0,
-        kWidth,
+        PreferredWidth(),
         450,
         owner,
         nullptr,
@@ -149,8 +182,7 @@ void FlyoutWindow::Create(HWND owner) {
         this);
 
     if (window_) {
-        const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
-        DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        ApplyWindowTheme(window_, dark_mode_);
     }
 }
 
@@ -167,7 +199,7 @@ void FlyoutWindow::OnMouseWheel(short delta) {
     if (max_scroll_offset_ <= 0) {
         return;
     }
-    int scroll_amount = (delta / WHEEL_DELTA) * kRowHeight * 2;
+    int scroll_amount = (delta / WHEEL_DELTA) * RowHeight() * 2;
     scroll_offset_ -= scroll_amount;
     ClampScrollOffset();
     if (window_) {
@@ -176,7 +208,8 @@ void FlyoutWindow::OnMouseWheel(short delta) {
 }
 
 void FlyoutWindow::OnLButtonDown(int x, int y) {
-    const int list_top = kHeaderHeight + kColumnHeaderHeight;
+    const int list_top = HeaderHeight() + ColumnHeaderHeight();
+    const int row_height = RowHeight();
     RECT client_rect{};
     GetClientRect(window_, &client_rect);
     const int list_height = (client_rect.bottom - client_rect.top) - list_top - 4;
@@ -215,7 +248,7 @@ void FlyoutWindow::OnLButtonDown(int x, int y) {
         auto rows = FlattenTree(tree);
 
         const int content_y = (y - list_top) + scroll_offset_;
-        const std::size_t index = static_cast<std::size_t>(content_y / kRowHeight);
+        const std::size_t index = static_cast<std::size_t>(content_y / row_height);
 
         if (index < rows.size()) {
             const auto& row = rows[index];
@@ -236,7 +269,7 @@ void FlyoutWindow::OnMouseMove(int x, int y) {
     if (!is_dragging_thumb_ || max_scroll_offset_ <= 0) {
         return;
     }
-    const int list_top = kHeaderHeight + kColumnHeaderHeight;
+    const int list_top = HeaderHeight() + ColumnHeaderHeight();
     RECT client_rect{};
     GetClientRect(window_, &client_rect);
     const int list_height = (client_rect.bottom - client_rect.top) - list_top - 4;
@@ -262,6 +295,21 @@ void FlyoutWindow::OnLButtonUp() {
     }
 }
 
+void FlyoutWindow::UpdateSnapshot(ProcessNetworkSnapshot snapshot, bool collector_running, unsigned long error) {
+    {
+        std::scoped_lock lock(snapshot_mutex_);
+        if (is_paused_) {
+            return;
+        }
+        snapshot_ = std::move(snapshot);
+        collector_running_ = collector_running;
+        collector_error_ = error;
+    }
+    if (window_) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
 void FlyoutWindow::Toggle(HWND owner, POINT anchor, bool dark_mode, COLORREF accent_color) {
     dark_mode_ = dark_mode || DetectSystemDarkMode();
     accent_color_ = accent_color;
@@ -280,31 +328,28 @@ void FlyoutWindow::Toggle(HWND owner, POINT anchor, bool dark_mode, COLORREF acc
         is_paused_ = false;
     }
 
-    const BOOL is_dark = dark_mode_ ? TRUE : FALSE;
-    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-
-    const COLORREF border_color = dark_mode_ ? RGB(80, 80, 85) : RGB(180, 180, 185);
-    DwmSetWindowAttribute(window_, DWMWA_BORDER_COLOR, &border_color, sizeof(border_color));
+    ApplyWindowTheme(window_, dark_mode_);
 
     const HMONITOR monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(monitor, &info);
 
-    const int fixed_needed_height = kHeaderHeight + kColumnHeaderHeight + (15 * kRowHeight) + 8;
+    const int fixed_needed_height = HeaderHeight() + ColumnHeaderHeight() + (15 * RowHeight()) + 8;
     const int screen_max_height = std::max(300, static_cast<int>(info.rcWork.bottom - info.rcWork.top - 80));
     const int window_height = std::min(fixed_needed_height, screen_max_height);
+    const int window_width = PreferredWidth();
 
     scroll_offset_ = 0;
 
-    const int left = std::clamp(anchor.x - kWidth / 2,
-        info.rcWork.left + 4, info.rcWork.right - kWidth - 4);
+    const int left = std::clamp(anchor.x - window_width / 2,
+        info.rcWork.left + 4, info.rcWork.right - window_width - 4);
     constexpr int kTaskbarGap = 4;
     const bool taskbar_below = anchor.y >= info.rcWork.bottom;
     const int top = taskbar_below
         ? info.rcWork.bottom - window_height - kTaskbarGap
         : std::max(info.rcWork.top + kTaskbarGap, anchor.y - window_height - kTaskbarGap);
 
-    SetWindowPos(window_, HWND_TOPMOST, left, top, kWidth, window_height, SWP_SHOWWINDOW);
+    SetWindowPos(window_, HWND_TOPMOST, left, top, window_width, window_height, SWP_SHOWWINDOW);
     SetForegroundWindow(window_);
     InvalidateRect(window_, nullptr, FALSE);
 }
@@ -319,19 +364,42 @@ void FlyoutWindow::Hide() {
     }
 }
 
-void FlyoutWindow::UpdateSnapshot(ProcessNetworkSnapshot snapshot, bool collector_running, unsigned long error) {
-    {
-        std::scoped_lock lock(snapshot_mutex_);
-        if (is_paused_) {
-            return; // 右键上下文菜单开启时暂停数据更新
+std::vector<FlyoutWindow::RenderRowItem> FlyoutWindow::FlattenTree(const ProcessTreeSnapshot& tree) {
+    std::vector<RenderRowItem> rows;
+    for (const auto& group : tree) {
+        RenderRowItem header;
+        header.is_group_header = group.is_group_header;
+        header.pid = group.pid;
+        header.has_children = !group.children.empty();
+        header.group_key = group.group_key;
+        header.level = 0;
+        header.name = group.name;
+        header.upload_speed = group.TotalUpload();
+        header.download_speed = group.TotalDownload();
+        header.child_count = group.children.size();
+        header.is_expanded = expanded_keys_.contains(group.group_key);
+
+        rows.push_back(header);
+
+        if (header.has_children && header.is_expanded) {
+            for (const auto& child : group.children) {
+                RenderRowItem item;
+                item.is_group_header = false;
+                item.has_children = false;
+                item.group_key = group.group_key;
+                item.level = 1;
+                item.pid = child.pid;
+                item.ppid = child.ppid;
+                item.name = child.name;
+                item.creation_time = child.process_creation_time;
+                item.upload_speed = child.upload_bytes_per_second;
+                item.download_speed = child.download_bytes_per_second;
+                item.node_data = child;
+                rows.push_back(item);
+            }
         }
-        snapshot_ = std::move(snapshot);
-        collector_running_ = collector_running;
-        collector_error_ = error;
     }
-    if (window_) {
-        InvalidateRect(window_, nullptr, FALSE);
-    }
+    return rows;
 }
 
 void FlyoutWindow::Paint(HWND window) {
@@ -363,28 +431,43 @@ void FlyoutWindow::Paint(HWND window) {
     g.SetSmoothingMode(SmoothingModeNone);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
 
-    // 主背景
-    SolidBrush bg_brush(dark_mode_ ? Color(255, 32, 32, 32) : Color(255, 255, 255, 255));
+    // 主背景 (Windows 11 Fluent 纯色底板)
+    SolidBrush bg_brush(dark_mode_ ? Color(255, 26, 27, 32) : Color(255, 248, 249, 252));
     g.FillRectangle(&bg_brush, 0, 0, width, height);
 
-    // 字体体系
-    Font title_font(L"Microsoft YaHei", 20, FontStyleBold, UnitPixel);
-    Font sub_font(L"Microsoft YaHei", 17, FontStyleRegular, UnitPixel);
-    Font header_font(L"Microsoft YaHei", 18, FontStyleBold, UnitPixel);
-    Font cell_font(L"Microsoft YaHei", 19, FontStyleRegular, UnitPixel);
-    Font speed_font(L"Segoe UI", 19, FontStyleBold, UnitPixel);
+    const int base_font_size = std::clamp(
+        font_size_, kMinimumFlyoutFontSize, kMaximumFlyoutFontSize);
+    const int header_height = HeaderHeight();
+    const int column_header_height = ColumnHeaderHeight();
+    const int row_height = RowHeight();
+    const float title_y = static_cast<float>((header_height - (base_font_size + 1)) / 2);
+    const float column_text_y = static_cast<float>(
+        header_height + (column_header_height - std::max(13, base_font_size - 1)) / 2);
+    const float horizontal_scale = static_cast<float>(width) / static_cast<float>(kWidth);
+    const float name_left = 16.0f * horizontal_scale;
+    const float pid_left = 205.0f * horizontal_scale;
+    const float download_left = 255.0f * horizontal_scale;
+    const float upload_left = 400.0f * horizontal_scale;
+    const float download_width = 140.0f * horizontal_scale;
+    const float upload_width = 134.0f * horizontal_scale;
 
-    SolidBrush text_primary(dark_mode_ ? Color(255, 235, 235, 240) : Color(255, 20, 20, 20));
-    SolidBrush text_muted(dark_mode_ ? Color(255, 160, 160, 165) : Color(255, 110, 110, 115));
-    SolidBrush down_text_brush(dark_mode_ ? Color(255, 85, 170, 255) : Color(255, 0, 102, 204));
-    SolidBrush up_text_brush(dark_mode_ ? Color(255, 80, 210, 130) : Color(255, 16, 124, 65));
-    SolidBrush paused_brush(dark_mode_ ? Color(255, 255, 170, 60) : Color(255, 210, 100, 0));
+    Font title_font(L"Microsoft YaHei", static_cast<REAL>(base_font_size + 1), FontStyleBold, UnitPixel);
+    Font sub_font(L"Microsoft YaHei", static_cast<REAL>(std::max(12, base_font_size - 2)), FontStyleRegular, UnitPixel);
+    Font header_font(L"Microsoft YaHei", static_cast<REAL>(std::max(13, base_font_size - 1)), FontStyleBold, UnitPixel);
+    Font cell_font(L"Microsoft YaHei", static_cast<REAL>(base_font_size), FontStyleRegular, UnitPixel);
+    Font speed_font(L"Segoe UI", static_cast<REAL>(base_font_size), FontStyleBold, UnitPixel);
 
-    Pen grid_pen(dark_mode_ ? Color(255, 55, 55, 60) : Color(255, 220, 220, 225), 1.0f);
-    Pen border_pen(dark_mode_ ? Color(255, 80, 80, 85) : Color(255, 170, 170, 175), 1.0f);
+    SolidBrush text_primary(dark_mode_ ? Color(255, 240, 240, 245) : Color(255, 25, 28, 35));
+    SolidBrush text_muted(dark_mode_ ? Color(255, 170, 170, 175) : Color(255, 105, 110, 120));
+    SolidBrush down_text_brush(dark_mode_ ? Color(255, 100, 180, 255) : Color(255, 0, 102, 204));
+    SolidBrush up_text_brush(dark_mode_ ? Color(255, 90, 220, 140) : Color(255, 16, 130, 70));
+    SolidBrush paused_brush(dark_mode_ ? Color(255, 255, 180, 70) : Color(255, 210, 100, 0));
+
+    Pen grid_pen(dark_mode_ ? Color(40, 255, 255, 255) : Color(35, 0, 0, 0), 1.0f);
+    Pen border_pen(dark_mode_ ? Color(70, 255, 255, 255) : Color(80, 0, 0, 0), 1.0f);
 
     // 1. 标题区 (44px)
-    g.DrawString(L"应用网速监控排行", -1, &title_font, PointF(16.0f, 10.0f), &text_primary);
+    g.DrawString(L"应用网速监控排行", -1, &title_font, PointF(16.0f, title_y), &text_primary);
 
     StringFormat right_sf;
     right_sf.SetAlignment(StringAlignmentFar);
@@ -394,28 +477,33 @@ void FlyoutWindow::Paint(HWND window) {
         ? L"⏸️ 已暂停刷新"
         : (tree.empty() ? L"0 个活跃进程" : (std::to_wstring(tree.size()) + L" 个应用/组"));
 
-    g.DrawString(count_str.c_str(), -1, &sub_font, RectF(static_cast<float>(width - 200), 12.0f, 184.0f, 24.0f), &right_sf, is_paused ? &paused_brush : &text_muted);
+    g.DrawString(count_str.c_str(), -1, &sub_font,
+        RectF(static_cast<float>(width - 200), title_y + 2.0f, 184.0f,
+            static_cast<float>(header_height) - title_y),
+        &right_sf, is_paused ? &paused_brush : &text_muted);
 
-    g.DrawLine(&grid_pen, 0, kHeaderHeight, width, kHeaderHeight);
+    g.DrawLine(&grid_pen, 0, header_height, width, header_height);
 
-    // 2. 表头区 (38px, y = 44 ~ 82)
-    SolidBrush header_bg(dark_mode_ ? Color(255, 45, 47, 52) : Color(255, 238, 240, 244));
-    g.FillRectangle(&header_bg, 1, kHeaderHeight + 1, width - 2, kColumnHeaderHeight - 1);
+    // 2. 表头区 (y = header_height ~ header_height + column_header_height)
+    SolidBrush header_bg(dark_mode_ ? Color(140, 38, 40, 48) : Color(120, 230, 233, 240));
+    g.FillRectangle(&header_bg, 1, header_height + 1, width - 2, column_header_height - 1);
 
-    g.DrawString(L"进程名称", -1, &header_font, PointF(16.0f, 52.0f), &text_muted);
-    g.DrawString(L"PID", -1, &header_font, PointF(205.0f, 52.0f), &text_muted);
-    g.DrawString(L"↓ 下载速度", -1, &header_font, RectF(255.0f, 52.0f, 140.0f, 24.0f), &right_sf, &text_muted);
-    g.DrawString(L"↑ 上传速度", -1, &header_font, RectF(400.0f, 52.0f, 134.0f, 24.0f), &right_sf, &text_muted);
+    g.DrawString(L"进程名称", -1, &header_font, PointF(name_left, column_text_y), &text_muted);
+    g.DrawString(L"PID", -1, &header_font, PointF(pid_left, column_text_y), &text_muted);
+    g.DrawString(L"↓ 下载速度", -1, &header_font,
+        RectF(download_left, column_text_y, download_width, static_cast<float>(column_header_height)), &right_sf, &text_muted);
+    g.DrawString(L"↑ 上传速度", -1, &header_font,
+        RectF(upload_left, column_text_y, upload_width, static_cast<float>(column_header_height)), &right_sf, &text_muted);
 
-    g.DrawLine(&grid_pen, 0, kHeaderHeight + kColumnHeaderHeight, width, kHeaderHeight + kColumnHeaderHeight);
+    g.DrawLine(&grid_pen, 0, header_height + column_header_height, width, header_height + column_header_height);
 
-    // 3. 列表内容绘制区 (y = 82 起)
-    const int list_top = kHeaderHeight + kColumnHeaderHeight;
+    // 3. 列表内容绘制区
+    const int list_top = header_height + column_header_height;
     const int list_height = height - list_top - 4;
 
     const int total_content_height = collector_running && !rows.empty()
-        ? static_cast<int>(rows.size()) * kRowHeight
-        : kRowHeight;
+        ? static_cast<int>(rows.size()) * row_height
+        : row_height;
 
     max_scroll_offset_ = std::max(0, total_content_height - list_height);
     ClampScrollOffset();
@@ -454,46 +542,46 @@ void FlyoutWindow::Paint(HWND window) {
         left_ellipsis.SetFormatFlags(StringFormatFlagsNoWrap);
 
         Pen tree_pen(dark_mode_ ? Color(255, 80, 80, 85) : Color(255, 190, 190, 195), 1.2f);
+        const int row_text_offset = std::max(8, (row_height - base_font_size) / 2 - 2);
 
         for (size_t i = 0; i < rows.size(); ++i) {
-            const int row_y = list_top + static_cast<int>(i) * kRowHeight - scroll_offset_;
-            if (row_y + kRowHeight < list_top || row_y > list_top + list_height) {
+            const int row_y = list_top + static_cast<int>(i) * row_height - scroll_offset_;
+            if (row_y + row_height < list_top || row_y > list_top + list_height) {
                 continue;
             }
 
             const auto& row = rows[i];
 
             if (i % 2 == 1) {
-                SolidBrush alt_bg(dark_mode_ ? Color(255, 38, 40, 44) : Color(255, 248, 249, 252));
-                g.FillRectangle(&alt_bg, 1, row_y, width - 2, kRowHeight);
+                SolidBrush alt_bg(dark_mode_ ? Color(40, 255, 255, 255) : Color(45, 220, 225, 238));
+                g.FillRectangle(&alt_bg, 1, row_y, width - 2, row_height);
             }
 
             // 展开/折叠指示图标或层级树枝绘制
-            float name_x = 16.0f;
+            float name_x = name_left;
             if (row.level == 0) {
                 if (row.has_children) {
-                    name_x = 26.0f;
+                    name_x = 26.0f * horizontal_scale;
                     if (row.is_expanded) {
                         PointF arrow_pts[3] = {
-                            {12.0f, static_cast<float>(row_y + 19)},
-                            {20.0f, static_cast<float>(row_y + 19)},
-                            {16.0f, static_cast<float>(row_y + 24)}
+                            {12.0f, static_cast<float>(row_y + row_height / 2 - 2)},
+                            {20.0f, static_cast<float>(row_y + row_height / 2 - 2)},
+                            {16.0f, static_cast<float>(row_y + row_height / 2 + 3)}
                         };
                         g.FillPolygon(&text_muted, arrow_pts, 3);
                     } else {
                         PointF arrow_pts[3] = {
-                            {13.0f, static_cast<float>(row_y + 16)},
-                            {13.0f, static_cast<float>(row_y + 24)},
-                            {18.0f, static_cast<float>(row_y + 20)}
+                            {13.0f, static_cast<float>(row_y + row_height / 2 - 4)},
+                            {13.0f, static_cast<float>(row_y + row_height / 2 + 4)},
+                            {18.0f, static_cast<float>(row_y + row_height / 2)}
                         };
                         g.FillPolygon(&text_muted, arrow_pts, 3);
                     }
                 }
             } else if (row.level == 1) {
-                name_x = 36.0f;
-                // 画树分支 L-shape 线
-                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y), 20.0f, static_cast<float>(row_y + 20));
-                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y + 20), 30.0f, static_cast<float>(row_y + 20));
+                name_x = 36.0f * horizontal_scale;
+                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y), 20.0f, static_cast<float>(row_y + row_height / 2));
+                g.DrawLine(&tree_pen, 20.0f, static_cast<float>(row_y + row_height / 2), 30.0f, static_cast<float>(row_y + row_height / 2));
             }
 
             // 进程名显示
@@ -501,32 +589,42 @@ void FlyoutWindow::Paint(HWND window) {
             if (row.has_children) {
                 display_name += L" (" + std::to_wstring(row.child_count) + L")";
             }
-            RectF name_rect(name_x, static_cast<float>(row_y + 8), 180.0f - (name_x - 16.0f), 26.0f);
+            RectF name_rect(name_x, static_cast<float>(row_y + row_text_offset),
+                180.0f * horizontal_scale - (name_x - name_left),
+                static_cast<float>(row_height - row_text_offset - 5));
             g.DrawString(display_name.c_str(), -1, &cell_font, name_rect, &left_ellipsis, &text_primary);
 
             // PID
-            std::wstring pid_str = row.is_group_header ? L"—" : std::to_wstring(row.pid);
-            g.DrawString(pid_str.c_str(), -1, &sub_font, PointF(205.0f, static_cast<float>(row_y + 10)), &text_muted);
+            std::wstring pid_str = (row.pid != 0) ? std::to_wstring(row.pid) : L"—";
+            g.DrawString(pid_str.c_str(), -1, &sub_font,
+                PointF(pid_left, static_cast<float>(row_y + row_text_offset + 2)), &text_muted);
 
             // 下载速率
             const std::wstring down_text = FormatSpeed(row.download_speed);
-            g.DrawString(down_text.c_str(), -1, &speed_font, RectF(255.0f, static_cast<float>(row_y + 8), 140.0f, 26.0f), &right_sf, &down_text_brush);
+            g.DrawString(down_text.c_str(), -1, &speed_font,
+                RectF(download_left, static_cast<float>(row_y + row_text_offset), download_width,
+                    static_cast<float>(row_height - row_text_offset - 5)), &right_sf, &down_text_brush);
 
             // 上传速率
             const std::wstring up_text = FormatSpeed(row.upload_speed);
-            g.DrawString(up_text.c_str(), -1, &speed_font, RectF(400.0f, static_cast<float>(row_y + 8), 134.0f, 26.0f), &right_sf, &up_text_brush);
+            g.DrawString(up_text.c_str(), -1, &speed_font,
+                RectF(upload_left, static_cast<float>(row_y + row_text_offset), upload_width,
+                    static_cast<float>(row_height - row_text_offset - 5)), &right_sf, &up_text_brush);
 
-            // 流量占比指示条
-            float bar_x = 16.0f;
-            float bar_y = static_cast<float>(row_y + 40);
-            float bar_w = static_cast<float>(width - 32);
-            float bar_h = 3.5f;
+            // 流量占比指示条（紫色）
+            float bar_x = name_left;
+            float bar_y = static_cast<float>(row_y + row_height - 5);
+            float bar_w = static_cast<float>(width) - (2.0f * name_left);
+            float bar_h = 4.5f;
+
+            SolidBrush bar_track_brush(dark_mode_ ? Color(60, 80, 80, 90) : Color(45, 0, 0, 0));
+            g.FillRectangle(&bar_track_brush, bar_x, bar_y, bar_w, bar_h);
 
             float fill_ratio = std::clamp(
                 static_cast<float>(row.Total()) / static_cast<float>(max_rate), 0.0f, 1.0f);
-            float fill_w = std::max(3.5f, bar_w * fill_ratio);
+            float fill_w = std::max(4.5f, bar_w * fill_ratio);
 
-            Color fill_color(255, GetRValue(accent_color_), GetGValue(accent_color_), GetBValue(accent_color_));
+            Color fill_color = dark_mode_ ? Color(255, 168, 85, 247) : Color(255, 126, 34, 206);
             SolidBrush fill_brush(fill_color);
             g.FillRectangle(&fill_brush, bar_x, bar_y, fill_w, bar_h);
         }
@@ -564,7 +662,8 @@ void FlyoutWindow::Paint(HWND window) {
 }
 
 void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
-    constexpr int list_top = kHeaderHeight + kColumnHeaderHeight;
+    const int list_top = HeaderHeight() + ColumnHeaderHeight();
+    const int row_height = RowHeight();
     RECT client_rect{};
     GetClientRect(window, &client_rect);
     const int height = client_rect.bottom - client_rect.top;
@@ -574,7 +673,7 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
     }
 
     const int content_y = (y - list_top) + scroll_offset_;
-    const std::size_t index = static_cast<std::size_t>(content_y / kRowHeight);
+    const std::size_t index = static_cast<std::size_t>(content_y / row_height);
 
     RenderRowItem selected;
     {
@@ -615,134 +714,76 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         return;
     }
 
-    const bool is_group = selected.is_group_header;
-    const bool is_system_or_self = !is_group && (selected.pid <= 4 || selected.pid == GetCurrentProcessId());
+    std::wstring title_item_text = selected.name;
+    if (selected.is_group_header) {
+        title_item_text += L" (共 " + std::to_wstring(selected.child_count) + L" 个进程)";
+    } else {
+        title_item_text += L" (PID: " + std::to_wstring(selected.pid) + L")";
+    }
+    InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING | MF_DISABLED, 0, title_item_text.c_str());
+    InsertMenuW(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
 
-    AppendMenuW(menu, is_group || is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
-        kCmdOpenFileLocation, L"打开文件位置");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (selected.is_group_header) {
+        InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, kCmdOpenFileLocation, L"📂 打开组主进程文件位置");
+        InsertMenuW(menu, 3, MF_BYPOSITION | MF_STRING, kCmdTerminateProcess, L"⛔ 结束该应用组下的所有进程");
+    } else {
+        InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, kCmdOpenFileLocation, L"📂 打开文件位置");
+        InsertMenuW(menu, 3, MF_BYPOSITION | MF_STRING, kCmdTerminateProcess, L"⛔ 结束进程");
+    }
 
-    std::wstring terminate_title = is_group
-        ? (L"结束进程组 (" + std::to_wstring(selected.child_count) + L" 个进程)…")
-        : L"结束进程…";
-    AppendMenuW(menu, is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
-        kCmdTerminateProcess, terminate_title.c_str());
+    POINT screen_pt{x, y};
+    ClientToScreen(window, &screen_pt);
 
-    POINT screen_point{x, y};
-    ClientToScreen(window, &screen_point);
-    const UINT command = TrackPopupMenu(menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-        screen_point.x, screen_point.y, 0, window, nullptr);
+    const UINT flags = TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY;
+    const UINT command = TrackPopupMenu(menu, flags, screen_pt.x, screen_pt.y, 0, window, nullptr);
     DestroyMenu(menu);
 
-    if (command == kCmdOpenFileLocation && !is_group) {
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, selected.pid);
-        if (!process) {
-            const std::wstring error = L"无法打开该进程。错误代码：" +
-                std::to_wstring(GetLastError());
-            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
-            return;
-        }
-
-        wchar_t path[32768]{};
-        DWORD path_length = static_cast<DWORD>(_countof(path));
-        FILETIME creation{}, exit{}, kernel{}, user{};
-        if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
-            !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-            const DWORD error_code = GetLastError();
-            CloseHandle(process);
-            const std::wstring error = L"无法获取进程文件路径。错误代码：" +
-                std::to_wstring(error_code);
-            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
-            return;
-        }
-        CloseHandle(process);
-
-        const wchar_t* actual_name = wcsrchr(path, L'\\');
-        actual_name = actual_name ? actual_name + 1 : path;
-        const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
-        const bool creation_time_changed = selected.creation_time == 0 ||
-            FileTimeValue(creation) != selected.creation_time;
-        if (name_changed || creation_time_changed) {
-            MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
-                L"打开文件位置已取消", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-
-        const std::wstring params = L"/select,\"" + std::wstring(path) + L"\"";
-        const HINSTANCE res = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<INT_PTR>(res) <= 32) {
-            const std::wstring error = L"无法打开文件资源管理器。错误代码：" +
-                std::to_wstring(reinterpret_cast<INT_PTR>(res));
-            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
+    if (command == kCmdOpenFileLocation) {
+        if (selected.is_group_header) {
+            std::uint32_t sample_pid = 0;
+            {
+                std::scoped_lock lock(snapshot_mutex_);
+                auto tree = BuildProcessTree(snapshot_, grouping_mode_);
+                for (const auto& g : tree) {
+                    if (g.group_key == selected.group_key && !g.children.empty()) {
+                        sample_pid = g.children[0].pid;
+                        break;
+                    }
+                }
+            }
+            if (sample_pid != 0) {
+                const std::wstring path = GetProcessPathByPid(sample_pid);
+                OpenFileExplorerAndSelect(path);
+            }
+        } else {
+            const std::wstring path = GetProcessPathByPid(selected.pid);
+            OpenFileExplorerAndSelect(path);
         }
     } else if (command == kCmdTerminateProcess) {
-        if (is_group) {
-            const std::wstring prompt = L"确定要结束该组包含的全部 " + std::to_wstring(selected.child_count) +
-                L" 个进程吗？\n\n应用名称: " + selected.name + L"\n\n未保存的数据可能会丢失。";
-            if (MessageBoxW(window, prompt.c_str(), L"确认结束进程组",
-                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
-                return;
-            }
-
-            for (const auto& child : selected.node_data.children) {
-                if (child.pid <= 4 || child.pid == GetCurrentProcessId()) continue;
-                HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, child.pid);
-                if (hProc) {
-                    TerminateProcess(hProc, 1);
-                    CloseHandle(hProc);
+        if (selected.is_group_header) {
+            const std::wstring msg = L"确定要强制结束应用【" + selected.name + L"】及其下的所有进程吗？";
+            if (MessageBoxW(window, msg.c_str(), L"确认结束应用组", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                std::vector<std::uint32_t> pids_to_kill;
+                {
+                    std::scoped_lock lock(snapshot_mutex_);
+                    auto tree = BuildProcessTree(snapshot_, grouping_mode_);
+                    for (const auto& g : tree) {
+                        if (g.group_key == selected.group_key) {
+                            for (const auto& c : g.children) {
+                                pids_to_kill.push_back(c.pid);
+                            }
+                            break;
+                        }
+                    }
+                }
+                for (std::uint32_t pid : pids_to_kill) {
+                    TerminateProcessByPid(pid);
                 }
             }
         } else {
-            const std::wstring prompt = L"确定要结束以下进程吗？\n\n" + selected.name +
-                L"\nPID: " + std::to_wstring(selected.pid) +
-                L"\n\n未保存的数据可能会丢失。";
-            if (MessageBoxW(window, prompt.c_str(), L"确认结束进程",
-                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
-                return;
-            }
-
-            HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                FALSE, selected.pid);
-            if (!process) {
-                const std::wstring error = L"无法打开该进程。错误代码：" +
-                    std::to_wstring(GetLastError());
-                MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
-                return;
-            }
-
-            wchar_t path[32768]{};
-            DWORD path_length = static_cast<DWORD>(_countof(path));
-            FILETIME creation{}, exit{}, kernel{}, user{};
-            if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
-                !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-                const DWORD error_code = GetLastError();
-                CloseHandle(process);
-                const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
-                    std::to_wstring(error_code);
-                MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
-                return;
-            }
-
-            const wchar_t* actual_name = wcsrchr(path, L'\\');
-            actual_name = actual_name ? actual_name + 1 : path;
-            const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
-            const bool creation_time_changed = selected.creation_time == 0 ||
-                FileTimeValue(creation) != selected.creation_time;
-            if (name_changed || creation_time_changed) {
-                CloseHandle(process);
-                MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
-                    L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
-                return;
-            }
-
-            const BOOL terminated = TerminateProcess(process, 1);
-            const DWORD error_code = terminated ? ERROR_SUCCESS : GetLastError();
-            CloseHandle(process);
-            if (!terminated) {
-                const std::wstring error = L"无法结束该进程。错误代码：" +
-                    std::to_wstring(error_code);
-                MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+            const std::wstring msg = L"确定要结束进程【" + selected.name + L" (PID: " + std::to_wstring(selected.pid) + L")】吗？";
+            if (MessageBoxW(window, msg.c_str(), L"确认结束进程", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                TerminateProcessByPid(selected.pid);
             }
         }
     }
@@ -751,44 +792,54 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
 LRESULT CALLBACK FlyoutWindow::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* self = reinterpret_cast<FlyoutWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
-        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        const auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
         self = static_cast<FlyoutWindow*>(create->lpCreateParams);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     }
-    if (message == WM_PAINT && self) {
-        self->Paint(window);
+
+    switch (message) {
+    case WM_PAINT:
+        if (self) {
+            self->Paint(window);
+        }
         return 0;
-    }
-    if (message == WM_MOUSEWHEEL && self) {
-        self->OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wparam));
+    case WM_MOUSEWHEEL:
+        if (self) {
+            self->OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wparam));
+        }
         return 0;
-    }
-    if (message == WM_LBUTTONDOWN && self) {
-        self->OnLButtonDown(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+    case WM_LBUTTONDOWN:
+        if (self) {
+            self->OnLButtonDown(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+        }
         return 0;
-    }
-    if (message == WM_MOUSEMOVE && self) {
-        self->OnMouseMove(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+    case WM_MOUSEMOVE:
+        if (self) {
+            self->OnMouseMove(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+        }
         return 0;
-    }
-    if (message == WM_LBUTTONUP && self) {
-        self->OnLButtonUp();
+    case WM_LBUTTONUP:
+        if (self) {
+            self->OnLButtonUp();
+        }
         return 0;
-    }
-    if (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE && self) {
-        self->Hide();
+    case WM_RBUTTONUP:
+        if (self) {
+            self->ShowProcessContextMenu(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+        }
         return 0;
-    }
-    if (message == WM_KEYDOWN && wparam == VK_ESCAPE && self) {
-        self->Hide();
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE && self) {
+            self->Hide();
+        }
         return 0;
-    }
-    if (message == WM_RBUTTONUP && self) {
-        self->ShowProcessContextMenu(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+    case WM_DESTROY:
+        if (self) {
+            self->window_ = nullptr;
+        }
         return 0;
-    }
-    if (message == WM_ERASEBKGND) {
-        return 1;
+    default:
+        break;
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }

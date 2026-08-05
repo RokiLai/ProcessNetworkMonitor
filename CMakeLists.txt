@@ -32,7 +32,7 @@ target_compile_definitions(ProcessNetworkMonitor PRIVATE
     NOMINMAX
 )
 target_include_directories(ProcessNetworkMonitor PRIVATE include src)
-target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme shell32)
+target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme shell32 ole32)
 
 if(MSVC)
     target_compile_options(ProcessNetworkMonitor PRIVATE /W4 /permissive- /utf-8 /EHsc)
@@ -95,7 +95,7 @@ add_executable(SettingsDialogSmoke
 target_compile_features(SettingsDialogSmoke PRIVATE cxx_std_20)
 target_compile_definitions(SettingsDialogSmoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(SettingsDialogSmoke PRIVATE src)
-target_link_libraries(SettingsDialogSmoke PRIVATE user32 shell32)
+target_link_libraries(SettingsDialogSmoke PRIVATE user32 shell32 ole32 dwmapi)
 
 if(MSVC)
     target_compile_options(SettingsDialogSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
