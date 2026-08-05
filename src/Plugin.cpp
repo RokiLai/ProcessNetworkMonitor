@@ -53,10 +53,10 @@ const wchar_t* ProcessNetworkPlugin::GetInfo(PluginInfoIndex index) {
     static constexpr std::array<const wchar_t*, TMI_MAX> info{
         L"Process Network Monitor",
         L"在任务栏显示总网速，点击查看各应用实时网络占用。",
-        L"TrafficMonitor Community",
+        L"RokiLai",
         L"Copyright (C) 2026",
-        L"0.2.0",
-        L"https://github.com/zhongyang219/TrafficMonitor"
+        L"0.3.0",
+        L"https://github.com/RokiLai/ProcessNetworkMonitor"
     };
     return index >= 0 && index < TMI_MAX ? info[static_cast<size_t>(index)] : L"";
 }

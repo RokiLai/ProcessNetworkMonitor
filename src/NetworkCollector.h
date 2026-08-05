@@ -7,6 +7,7 @@
 #include <evntcons.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -34,30 +35,37 @@ private:
         std::uint64_t download{};
     };
 
+    struct ProcessIdentity {
+        std::wstring name;
+        std::uint64_t creation_time{};
+    };
+
+    struct SmoothState {
+        double download{};
+        double upload{};
+        std::size_t last_rank{999};
+        double inactive_seconds{};
+    };
+
     static void WINAPI EventRecordCallback(EVENT_RECORD* event);
     void Run();
     void HandleEvent(const EVENT_RECORD& event);
-    std::wstring ResolveProcessName(std::uint32_t pid);
+    ProcessIdentity ResolveProcessIdentity(std::uint32_t pid);
 
     std::mutex counters_mutex_;
     std::unordered_map<std::uint32_t, Counters> counters_;
-    std::unordered_map<std::uint32_t, std::wstring> process_names_;
+    std::unordered_map<std::uint32_t, ProcessIdentity> process_identities_;
     std::thread worker_;
     std::atomic_bool stop_requested_{false};
     std::atomic_bool running_{false};
     std::atomic_ulong last_error_{ERROR_SUCCESS};
-    struct SmoothState {
-        double download{0.0};
-        double upload{0.0};
-        std::size_t last_rank{999};
-        int inactive_count{0};
-    };
 
-    TRACEHANDLE session_handle_{};
-    bool owns_session_{};
-    TRACEHANDLE trace_handle_{INVALID_PROCESSTRACE_HANDLE};
+    std::mutex session_mutex_;
+    bool session_active_{};
     std::wstring session_name_;
+
     std::unordered_map<std::uint32_t, SmoothState> smooth_history_;
+    std::chrono::steady_clock::time_point last_snapshot_time_{};
 
     static std::atomic<NetworkCollector*> active_collector_;
 };

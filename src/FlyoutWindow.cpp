@@ -17,6 +17,13 @@ constexpr int kHeaderHeight = 44;
 constexpr int kColumnHeaderHeight = 38;
 constexpr int kRowHeight = 44;
 
+std::uint64_t FileTimeValue(const FILETIME& value) {
+    ULARGE_INTEGER combined{};
+    combined.LowPart = value.dwLowDateTime;
+    combined.HighPart = value.dwHighDateTime;
+    return combined.QuadPart;
+}
+
 std::wstring FormatSpeed(std::uint64_t bytes) {
     constexpr double kib = 1024.0;
     constexpr double mib = kib * 1024.0;
@@ -346,11 +353,15 @@ void FlyoutWindow::Paint(HWND window) {
 
     if (!collector_running) {
         SolidBrush alert_brush(dark_mode_ ? Color(255, 240, 150, 70) : Color(255, 190, 80, 0));
-        g.DrawString(L"⚠️ ETW 服务未开启（需以管理员身份运行 TrafficMonitor）", -1, &sub_font, PointF(16.0f, static_cast<float>(list_top + 10)), &alert_brush);
+        const std::wstring error_text = L"⚠️ ETW 采集器未启动，错误代码：" +
+            std::to_wstring(collector_error);
+        g.DrawString(error_text.c_str(), -1, &sub_font,
+            PointF(16.0f, static_cast<float>(list_top + 10)), &alert_brush);
     } else if (snapshot.empty()) {
         g.DrawString(L"正在实时监听网络活动…", -1, &sub_font, PointF(16.0f, static_cast<float>(list_top + 10)), &text_muted);
     } else {
-        const std::uint64_t max_rate = std::max<std::uint64_t>(1, snapshot.front().Total());
+        const auto maximum = std::ranges::max_element(snapshot, {}, &ProcessNetworkRate::Total);
+        const std::uint64_t max_rate = std::max<std::uint64_t>(1, maximum->Total());
         StringFormat left_ellipsis;
         left_ellipsis.SetTrimming(StringTrimmingEllipsisCharacter);
         left_ellipsis.SetFormatFlags(StringFormatFlagsNoWrap);
@@ -390,7 +401,8 @@ void FlyoutWindow::Paint(HWND window) {
             float bar_w = static_cast<float>(width - 32);
             float bar_h = 3.5f;
 
-            float fill_ratio = static_cast<float>(process.Total()) / static_cast<float>(max_rate);
+            float fill_ratio = std::clamp(
+                static_cast<float>(process.Total()) / static_cast<float>(max_rate), 0.0f, 1.0f);
             float fill_w = std::max(3.5f, bar_w * fill_ratio);
 
             Color fill_color(255, GetRValue(accent_color_), GetGValue(accent_color_), GetBValue(accent_color_));
@@ -513,15 +525,27 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
 
     wchar_t path[32768]{};
     DWORD path_length = static_cast<DWORD>(_countof(path));
-    if (QueryFullProcessImageNameW(process, 0, path, &path_length)) {
-        const wchar_t* actual_name = wcsrchr(path, L'\\');
-        actual_name = actual_name ? actual_name + 1 : path;
-        if (_wcsicmp(actual_name, selected.name.c_str()) != 0) {
-            CloseHandle(process);
-            MessageBoxW(window, L"进程信息已经变化，请重新右键选择。",
-                L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
+        !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
+        const DWORD error_code = GetLastError();
+        CloseHandle(process);
+        const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
+            std::to_wstring(error_code);
+        MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    const wchar_t* actual_name = wcsrchr(path, L'\\');
+    actual_name = actual_name ? actual_name + 1 : path;
+    const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
+    const bool creation_time_changed = selected.process_creation_time == 0 ||
+        FileTimeValue(creation) != selected.process_creation_time;
+    if (name_changed || creation_time_changed) {
+        CloseHandle(process);
+        MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
+            L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
+        return;
     }
 
     const BOOL terminated = TerminateProcess(process, 1);

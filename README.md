@@ -49,6 +49,12 @@ cmake --build build --config Release --target CollectorSmoke
 
 测试程序运行约 10 秒；期间制造网络活动即可看到按进程输出的上下行字节速率。
 
+也可以直接运行不依赖实时 ETW 权限的核心单元测试：
+
+```powershell
+& "C:\Program Files\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure
+```
+
 ## 使用与排错
 
 完整的安装、交互、构建、更新和排错说明见 [docs/使用说明.md](docs/使用说明.md)。
@@ -60,3 +66,5 @@ ETW 后台线程接收网络事件并按 PID 累计字节数。TrafficMonitor �
 ## 第三方接口
 
 `include/PluginInterface.h` 来自 TrafficMonitor 官方插件仓库，版权和许可遵循上游项目。
+
+除上述第三方接口文件外，本项目采用 [MIT License](LICENSE)。

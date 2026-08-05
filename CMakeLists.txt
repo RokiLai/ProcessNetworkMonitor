@@ -1,14 +1,20 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ProcessNetworkMonitor VERSION 0.2.0 LANGUAGES CXX)
+project(ProcessNetworkMonitor VERSION 0.3.0 LANGUAGES CXX)
+
+enable_testing()
 
 add_library(ProcessNetworkMonitor SHARED
     src/Plugin.cpp
     src/Plugin.h
     src/FlyoutWindow.cpp
     src/FlyoutWindow.h
+    src/NetworkAlgorithms.cpp
+    src/NetworkAlgorithms.h
     src/NetworkCollector.cpp
     src/NetworkCollector.h
+    src/NetworkEventParser.cpp
+    src/NetworkEventParser.h
     src/NetworkModels.h
 )
 
@@ -34,8 +40,12 @@ set_target_properties(ProcessNetworkMonitor PROPERTIES
 
 add_executable(CollectorSmoke
     tests/CollectorSmoke.cpp
+    src/NetworkAlgorithms.cpp
+    src/NetworkAlgorithms.h
     src/NetworkCollector.cpp
     src/NetworkCollector.h
+    src/NetworkEventParser.cpp
+    src/NetworkEventParser.h
     src/NetworkModels.h
 )
 target_compile_features(CollectorSmoke PRIVATE cxx_std_20)
@@ -45,4 +55,22 @@ target_link_libraries(CollectorSmoke PRIVATE advapi32)
 
 if(MSVC)
     target_compile_options(CollectorSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
+endif()
+
+add_executable(NetworkCoreTests
+    tests/NetworkCoreTests.cpp
+    src/NetworkAlgorithms.cpp
+    src/NetworkAlgorithms.h
+    src/NetworkEventParser.cpp
+    src/NetworkEventParser.h
+    src/NetworkModels.h
+)
+target_compile_features(NetworkCoreTests PRIVATE cxx_std_20)
+target_compile_definitions(NetworkCoreTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(NetworkCoreTests PRIVATE src)
+target_link_libraries(NetworkCoreTests PRIVATE advapi32)
+add_test(NAME NetworkCoreTests COMMAND NetworkCoreTests)
+
+if(MSVC)
+    target_compile_options(NetworkCoreTests PRIVATE /W4 /permissive- /utf-8 /EHsc)
 endif()
