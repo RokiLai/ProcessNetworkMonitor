@@ -23,6 +23,11 @@ bool IsValidMode(int value) {
     return value >= static_cast<int>(ProcessGroupingMode::Automatic) &&
         value <= static_cast<int>(ProcessGroupingMode::None);
 }
+
+bool IsValidFontSize(int value) {
+    return value >= kMinimumFlyoutFontSize && value <= kMaximumFlyoutFontSize;
+}
+
 } // namespace
 
 ProcessGroupingMode LoadProcessGroupingMode() {
@@ -47,3 +52,26 @@ bool SaveProcessGroupingMode(ProcessGroupingMode mode) {
     const std::wstring text = std::to_wstring(value);
     return WritePrivateProfileStringW(L"Display", L"GroupingMode", text.c_str(), path.c_str()) != FALSE;
 }
+
+int LoadFlyoutFontSize() {
+    const std::wstring path = SettingsPath();
+    if (path.empty()) {
+        return kDefaultFlyoutFontSize;
+    }
+    const int value = GetPrivateProfileIntW(
+        L"Display", L"FontSize", kDefaultFlyoutFontSize, path.c_str());
+    return IsValidFontSize(value) ? value : kDefaultFlyoutFontSize;
+}
+
+bool SaveFlyoutFontSize(int font_size) {
+    if (!IsValidFontSize(font_size)) {
+        return false;
+    }
+    const std::wstring path = SettingsPath();
+    if (path.empty()) {
+        return false;
+    }
+    const std::wstring text = std::to_wstring(font_size);
+    return WritePrivateProfileStringW(L"Display", L"FontSize", text.c_str(), path.c_str()) != FALSE;
+}
+

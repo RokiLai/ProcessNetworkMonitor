@@ -20,6 +20,7 @@ public:
     void UpdateSnapshot(ProcessNetworkSnapshot snapshot, bool collector_running, unsigned long error);
     void SetDarkMode(bool dark_mode) { dark_mode_ = dark_mode; }
     void SetGroupingMode(ProcessGroupingMode mode) { grouping_mode_ = mode; }
+    void SetFontSize(int font_size);
 
 private:
     struct RenderRowItem {
@@ -48,6 +49,7 @@ private:
     static ATOM EnsureWindowClass();
     void Create(HWND owner);
     void Paint(HWND window);
+    void ApplyWindowTheme(HWND window, bool dark_mode);
     void ShowProcessContextMenu(HWND window, int x, int y);
     bool DetectSystemDarkMode() const;
     void OnMouseWheel(short delta);
@@ -55,6 +57,10 @@ private:
     void OnMouseMove(int x, int y);
     void OnLButtonUp();
     void ClampScrollOffset();
+    [[nodiscard]] int HeaderHeight() const;
+    [[nodiscard]] int ColumnHeaderHeight() const;
+    [[nodiscard]] int RowHeight() const;
+    [[nodiscard]] int PreferredWidth() const;
     std::vector<RenderRowItem> FlattenTree(const ProcessTreeSnapshot& tree);
 
     HWND window_{};
@@ -73,6 +79,7 @@ private:
     int drag_start_scroll_{0};
     bool is_paused_{false};
     ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
+    int font_size_{kDefaultFlyoutFontSize};
 
     std::unordered_set<std::wstring> expanded_keys_;
 };

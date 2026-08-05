@@ -21,19 +21,25 @@ void ProcessNetworkPlugin::OnInitialize(ITrafficMonitor* app) {
     DiagnosticLog(L"plugin OnInitialize log=" + DiagnosticLogPath());
     app_ = app;
     grouping_mode_ = LoadProcessGroupingMode();
+    font_size_ = LoadFlyoutFontSize();
     flyout_.SetGroupingMode(grouping_mode_);
+    flyout_.SetFontSize(font_size_);
     collector_.Start();
 }
 
 ITMPlugin::OptionReturn ProcessNetworkPlugin::ShowOptionsDialog(void* hParent) {
     unsigned int retention_days = DiagnosticLogRetentionDays();
+    std::wstring log_directory = DiagnosticLogDirectory();
     const bool changed = ShowSettingsDialog(
-        static_cast<HWND>(hParent), grouping_mode_, retention_days);
+        static_cast<HWND>(hParent), grouping_mode_, retention_days, font_size_, log_directory);
     if (changed) {
         flyout_.SetGroupingMode(grouping_mode_);
+        flyout_.SetFontSize(font_size_);
         DiagnosticLog("settings changed grouping=" +
             std::to_string(static_cast<int>(grouping_mode_)) +
-            " retention_days=" + std::to_string(retention_days));
+            " retention_days=" + std::to_string(retention_days) +
+            " font_size=" + std::to_string(font_size_));
+        DiagnosticLog(L"settings log_directory=" + log_directory);
     }
     return changed ? OR_OPTION_CHANGED : OR_OPTION_UNCHANGED;
 }

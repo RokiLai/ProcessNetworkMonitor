@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -11,7 +12,7 @@ namespace {
 constexpr LONGLONG kMaximumLogBytes = 2LL * 1024 * 1024;
 std::mutex g_log_mutex;
 
-std::wstring LogDirectory() {
+std::wstring ApplicationDirectory() {
     std::array<wchar_t, 32768> local_app_data{};
     const DWORD length = GetEnvironmentVariableW(
         L"LOCALAPPDATA", local_app_data.data(), static_cast<DWORD>(local_app_data.size()));
@@ -19,25 +20,30 @@ std::wstring LogDirectory() {
         return {};
     }
 
-    std::wstring application_directory(local_app_data.data(), length);
-    application_directory += L"\\ProcessNetworkMonitor";
-    CreateDirectoryW(application_directory.c_str(), nullptr);
-
-    std::wstring log_directory = application_directory + L"\\logs";
-    CreateDirectoryW(log_directory.c_str(), nullptr);
-    return log_directory;
+    std::wstring directory(local_app_data.data(), length);
+    directory += L"\\ProcessNetworkMonitor";
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    return error ? std::wstring{} : directory;
 }
 
 std::wstring SettingsPath() {
-    const std::wstring directory = LogDirectory();
+    const std::wstring directory = ApplicationDirectory();
+    return directory.empty() ? std::wstring{} : directory + L"\\settings.ini";
+}
+
+std::wstring DefaultLogDirectory() {
+    const std::wstring directory = ApplicationDirectory();
+    return directory.empty() ? std::wstring{} : directory + L"\\logs";
+}
+
+std::wstring NormalizeDirectory(std::wstring_view directory) {
     if (directory.empty()) {
         return {};
     }
-    const std::size_t separator = directory.find_last_of(L"\\/");
-    const std::wstring application_directory = separator == std::wstring::npos
-        ? directory
-        : directory.substr(0, separator);
-    return application_directory + L"\\settings.ini";
+    std::error_code error;
+    const std::filesystem::path normalized = std::filesystem::absolute(directory, error).lexically_normal();
+    return error ? std::wstring{} : normalized.wstring();
 }
 
 bool IsSupportedRetention(unsigned int days) {
@@ -123,7 +129,7 @@ void RotateIfNeeded(const std::wstring& path) {
 } // namespace
 
 std::wstring DiagnosticLogPath() {
-    const std::wstring directory = LogDirectory();
+    const std::wstring directory = DiagnosticLogDirectory();
     if (directory.empty()) {
         return {};
     }
@@ -133,6 +139,40 @@ std::wstring DiagnosticLogPath() {
     std::swprintf(name.data(), name.size(), L"ProcessNetworkMonitor-%04u%02u%02u.log",
         now.wYear, now.wMonth, now.wDay);
     return directory + L"\\" + name.data();
+}
+
+std::wstring DiagnosticLogDirectory() {
+    const std::wstring settings_path = SettingsPath();
+    const std::wstring default_directory = DefaultLogDirectory();
+    if (settings_path.empty() || default_directory.empty()) {
+        return {};
+    }
+    std::array<wchar_t, 32768> value{};
+    GetPrivateProfileStringW(L"Logging", L"Directory", default_directory.c_str(),
+        value.data(), static_cast<DWORD>(value.size()), settings_path.c_str());
+    std::wstring directory = NormalizeDirectory(value.data());
+    if (directory.empty()) {
+        directory = default_directory;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    return error ? std::wstring{} : directory;
+}
+
+bool SetDiagnosticLogDirectory(std::wstring_view directory) {
+    const std::wstring normalized = NormalizeDirectory(directory);
+    const std::wstring settings_path = SettingsPath();
+    if (normalized.empty() || settings_path.empty()) {
+        return false;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(normalized, error);
+    if (error || !std::filesystem::is_directory(normalized, error) || error) {
+        return false;
+    }
+    std::scoped_lock lock(g_log_mutex);
+    return WritePrivateProfileStringW(
+        L"Logging", L"Directory", normalized.c_str(), settings_path.c_str()) != FALSE;
 }
 
 unsigned int DiagnosticLogRetentionDays() {
@@ -157,7 +197,7 @@ bool SetDiagnosticLogRetentionDays(unsigned int days) {
         return false;
     }
     std::scoped_lock lock(g_log_mutex);
-    CleanupExpiredLogs(LogDirectory(), days);
+    CleanupExpiredLogs(DiagnosticLogDirectory(), days);
     return true;
 }
 
@@ -167,7 +207,7 @@ void DiagnosticLog(std::string_view message) {
     if (path.empty()) {
         return;
     }
-    CleanupExpiredLogs(LogDirectory(), DiagnosticLogRetentionDays());
+    CleanupExpiredLogs(DiagnosticLogDirectory(), DiagnosticLogRetentionDays());
     RotateIfNeeded(path);
 
     HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,

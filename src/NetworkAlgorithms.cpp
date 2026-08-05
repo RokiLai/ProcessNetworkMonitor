@@ -136,6 +136,7 @@ ProcessTreeSnapshot BuildProcessTree(const ProcessNetworkSnapshot& snapshot, Pro
             } else {
                 ProcessTreeNode group_header;
                 group_header.is_group_header = true;
+                group_header.pid = group_nodes[0].pid;
                 group_header.name = group_nodes[0].name;
                 group_header.group_key = L"group:" + lower_name;
                 group_header.children = std::move(group_nodes);
@@ -199,6 +200,7 @@ ProcessTreeSnapshot BuildProcessTree(const ProcessNetworkSnapshot& snapshot, Pro
         } else {
             ProcessTreeNode group_header;
             group_header.is_group_header = true;
+            group_header.pid = group_nodes[0].pid;
             group_header.name = group_nodes[0].name;
             group_header.group_key = L"group:" + lower_name;
             group_header.children = std::move(group_nodes);

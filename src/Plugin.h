@@ -55,4 +55,5 @@ private:
     std::wstring value_text_{L"↑ 0 B/s  ↓ 0 B/s"};
     bool dark_mode_{false};
     ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
+    int font_size_{kDefaultFlyoutFontSize};
 };
