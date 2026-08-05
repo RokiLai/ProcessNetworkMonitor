@@ -40,7 +40,7 @@ void NetworkCollector::Start() {
     running_ = false;
     last_error_ = ERROR_SUCCESS;
     last_snapshot_time_ = std::chrono::steady_clock::now();
-    session_name_ = L"ProcessNetworkMonitor-" + std::to_wstring(GetCurrentProcessId());
+    session_name_ = L"ProcessNetworkMonitor-Session";
     worker_ = std::thread(&NetworkCollector::Run, this);
 }
 
@@ -84,8 +84,15 @@ void NetworkCollector::Run() {
     std::memcpy(buffer.data() + properties->LoggerNameOffset,
         session_name_.c_str(), (session_name_.size() + 1) * sizeof(wchar_t));
 
+    // 在尝试启动新的跟踪之前，先清理掉上次运行或崩溃残留的同名 Trace
+    ControlTraceW(0, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+
     TRACEHANDLE session_handle{};
     ULONG status = StartTraceW(&session_handle, session_name_.c_str(), properties);
+    if (status == ERROR_ALREADY_EXISTS) {
+        ControlTraceW(0, session_name_.c_str(), properties, EVENT_TRACE_CONTROL_STOP);
+        status = StartTraceW(&session_handle, session_name_.c_str(), properties);
+    }
     if (status != ERROR_SUCCESS) {
         last_error_ = status;
         return;

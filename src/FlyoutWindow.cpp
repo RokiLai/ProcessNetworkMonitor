@@ -4,6 +4,7 @@
 #include <uxtheme.h>
 #include <gdiplus.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cwchar>
 #include <string>
@@ -485,76 +486,121 @@ void FlyoutWindow::ShowProcessContextMenu(HWND window, int x, int y) {
         }
     } pause_guard{snapshot_mutex_, is_paused_, window_};
 
-    if (selected.pid <= 4 || selected.pid == GetCurrentProcessId()) {
-        MessageBoxW(window, L"该系统进程不能从这里结束。", L"应用网络活动",
-            MB_OK | MB_ICONINFORMATION);
-        return;
-    }
+    constexpr UINT_PTR kCmdOpenFileLocation = 1;
+    constexpr UINT_PTR kCmdTerminateProcess = 2;
 
     HMENU menu = CreatePopupMenu();
     if (!menu) {
         return;
     }
-    AppendMenuW(menu, MF_STRING, 1, L"结束进程…");
+
+    const bool is_system_or_self = selected.pid <= 4 || selected.pid == GetCurrentProcessId();
+
+    AppendMenuW(menu, is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
+        kCmdOpenFileLocation, L"打开文件位置");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, is_system_or_self ? (MF_STRING | MF_GRAYED | MF_DISABLED) : MF_STRING,
+        kCmdTerminateProcess, L"结束进程…");
+
     POINT screen_point{x, y};
     ClientToScreen(window, &screen_point);
     const UINT command = TrackPopupMenu(menu,
         TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
         screen_point.x, screen_point.y, 0, window, nullptr);
     DestroyMenu(menu);
-    if (command != 1) {
-        return;
-    }
 
-    const std::wstring prompt = L"确定要结束以下进程吗？\n\n" + selected.name +
-        L"\nPID: " + std::to_wstring(selected.pid) +
-        L"\n\n未保存的数据可能会丢失。";
-    if (MessageBoxW(window, prompt.c_str(), L"确认结束进程",
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
-        return;
-    }
+    if (command == kCmdOpenFileLocation) {
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, selected.pid);
+        if (!process) {
+            const std::wstring error = L"无法打开该进程。错误代码：" +
+                std::to_wstring(GetLastError());
+            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
+            return;
+        }
 
-    HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-        FALSE, selected.pid);
-    if (!process) {
-        const std::wstring error = L"无法打开该进程。错误代码：" +
-            std::to_wstring(GetLastError());
-        MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
-        return;
-    }
-
-    wchar_t path[32768]{};
-    DWORD path_length = static_cast<DWORD>(_countof(path));
-    FILETIME creation{}, exit{}, kernel{}, user{};
-    if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
-        !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-        const DWORD error_code = GetLastError();
+        wchar_t path[32768]{};
+        DWORD path_length = static_cast<DWORD>(_countof(path));
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
+            !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
+            const DWORD error_code = GetLastError();
+            CloseHandle(process);
+            const std::wstring error = L"无法获取进程文件路径。错误代码：" +
+                std::to_wstring(error_code);
+            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
+            return;
+        }
         CloseHandle(process);
-        const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
-            std::to_wstring(error_code);
-        MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
-        return;
-    }
 
-    const wchar_t* actual_name = wcsrchr(path, L'\\');
-    actual_name = actual_name ? actual_name + 1 : path;
-    const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
-    const bool creation_time_changed = selected.process_creation_time == 0 ||
-        FileTimeValue(creation) != selected.process_creation_time;
-    if (name_changed || creation_time_changed) {
+        const wchar_t* actual_name = wcsrchr(path, L'\\');
+        actual_name = actual_name ? actual_name + 1 : path;
+        const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
+        const bool creation_time_changed = selected.process_creation_time == 0 ||
+            FileTimeValue(creation) != selected.process_creation_time;
+        if (name_changed || creation_time_changed) {
+            MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
+                L"打开文件位置已取消", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        const std::wstring params = L"/select,\"" + std::wstring(path) + L"\"";
+        const HINSTANCE res = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(res) <= 32) {
+            const std::wstring error = L"无法打开文件资源管理器。错误代码：" +
+                std::to_wstring(reinterpret_cast<INT_PTR>(res));
+            MessageBoxW(window, error.c_str(), L"打开文件位置失败", MB_OK | MB_ICONERROR);
+        }
+    } else if (command == kCmdTerminateProcess) {
+        const std::wstring prompt = L"确定要结束以下进程吗？\n\n" + selected.name +
+            L"\nPID: " + std::to_wstring(selected.pid) +
+            L"\n\n未保存的数据可能会丢失。";
+        if (MessageBoxW(window, prompt.c_str(), L"确认结束进程",
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES) {
+            return;
+        }
+
+        HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            FALSE, selected.pid);
+        if (!process) {
+            const std::wstring error = L"无法打开该进程。错误代码：" +
+                std::to_wstring(GetLastError());
+            MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        wchar_t path[32768]{};
+        DWORD path_length = static_cast<DWORD>(_countof(path));
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        if (!QueryFullProcessImageNameW(process, 0, path, &path_length) ||
+            !GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
+            const DWORD error_code = GetLastError();
+            CloseHandle(process);
+            const std::wstring error = L"无法验证进程身份，已取消操作。错误代码：" +
+                std::to_wstring(error_code);
+            MessageBoxW(window, error.c_str(), L"结束进程已取消", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        const wchar_t* actual_name = wcsrchr(path, L'\\');
+        actual_name = actual_name ? actual_name + 1 : path;
+        const bool name_changed = _wcsicmp(actual_name, selected.name.c_str()) != 0;
+        const bool creation_time_changed = selected.process_creation_time == 0 ||
+            FileTimeValue(creation) != selected.process_creation_time;
+        if (name_changed || creation_time_changed) {
+            CloseHandle(process);
+            MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
+                L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        const BOOL terminated = TerminateProcess(process, 1);
+        const DWORD error_code = terminated ? ERROR_SUCCESS : GetLastError();
         CloseHandle(process);
-        MessageBoxW(window, L"进程信息已经变化或无法可靠识别，请重新右键选择。",
-            L"结束进程已取消", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-
-    const BOOL terminated = TerminateProcess(process, 1);
-    const DWORD error_code = terminated ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(process);
-    if (!terminated) {
-        const std::wstring error = L"无法结束该进程。错误代码：" +
-            std::to_wstring(error_code);
-        MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+        if (!terminated) {
+            const std::wstring error = L"无法结束该进程。错误代码：" +
+                std::to_wstring(error_code);
+            MessageBoxW(window, error.c_str(), L"结束进程失败", MB_OK | MB_ICONERROR);
+        }
     }
 }
 
