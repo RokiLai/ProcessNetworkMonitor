@@ -28,6 +28,10 @@ bool IsValidFontSize(int value) {
     return value >= kMinimumFlyoutFontSize && value <= kMaximumFlyoutFontSize;
 }
 
+bool IsValidCornerRadius(int value) {
+    return value >= kMinimumFlyoutCornerRadius && value <= kMaximumFlyoutCornerRadius;
+}
+
 } // namespace
 
 ProcessGroupingMode LoadProcessGroupingMode() {
@@ -74,4 +78,27 @@ bool SaveFlyoutFontSize(int font_size) {
     const std::wstring text = std::to_wstring(font_size);
     return WritePrivateProfileStringW(L"Display", L"FontSize", text.c_str(), path.c_str()) != FALSE;
 }
+
+int LoadFlyoutCornerRadius() {
+    const std::wstring path = SettingsPath();
+    if (path.empty()) {
+        return kDefaultFlyoutCornerRadius;
+    }
+    const int value = GetPrivateProfileIntW(
+        L"Display", L"CornerRadius", kDefaultFlyoutCornerRadius, path.c_str());
+    return IsValidCornerRadius(value) ? value : kDefaultFlyoutCornerRadius;
+}
+
+bool SaveFlyoutCornerRadius(int radius) {
+    if (!IsValidCornerRadius(radius)) {
+        return false;
+    }
+    const std::wstring path = SettingsPath();
+    if (path.empty()) {
+        return false;
+    }
+    const std::wstring text = std::to_wstring(radius);
+    return WritePrivateProfileStringW(L"Display", L"CornerRadius", text.c_str(), path.c_str()) != FALSE;
+}
+
 

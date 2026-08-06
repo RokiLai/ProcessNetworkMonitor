@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NetworkConnections.h"
 #include "NetworkModels.h"
 #include "PluginSettings.h"
 
@@ -21,13 +22,15 @@ public:
     void SetDarkMode(bool dark_mode) { dark_mode_ = dark_mode; }
     void SetGroupingMode(ProcessGroupingMode mode) { grouping_mode_ = mode; }
     void SetFontSize(int font_size);
+    void SetCornerRadius(int radius);
 
 private:
     struct RenderRowItem {
         bool is_group_header{false};
+        bool is_connection_item{false};
         bool has_children{false};
         bool is_expanded{false};
-        int level{0}; // 0: 顶级/组节点, 1: 二级子进程节点
+        int level{0}; // 0: 顶级/组节点, 1: 二级子进程节点/无组标题时的连接, 2: 三级连接节点
         std::wstring group_key;
 
         std::uint32_t pid{0};
@@ -39,6 +42,7 @@ private:
         std::size_t child_count{0};
 
         ProcessTreeNode node_data;
+        SocketConnection connection_data;
 
         [[nodiscard]] std::uint64_t Total() const {
             return upload_speed + download_speed;
@@ -61,6 +65,7 @@ private:
     [[nodiscard]] int ColumnHeaderHeight() const;
     [[nodiscard]] int RowHeight() const;
     [[nodiscard]] int PreferredWidth() const;
+    void FlattenNode(const ProcessTreeNode& node, int level, std::vector<RenderRowItem>& rows) const;
     std::vector<RenderRowItem> FlattenTree(const ProcessTreeSnapshot& tree);
 
     HWND window_{};
@@ -80,6 +85,7 @@ private:
     bool is_paused_{false};
     ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
     int font_size_{kDefaultFlyoutFontSize};
+    int corner_radius_{kDefaultFlyoutCornerRadius};
 
     std::unordered_set<std::wstring> expanded_keys_;
 };

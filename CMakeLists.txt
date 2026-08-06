@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ProcessNetworkMonitor VERSION 0.3.2 LANGUAGES CXX)
+project(ProcessNetworkMonitor VERSION 0.3.3 LANGUAGES CXX)
 
 enable_testing()
 
@@ -22,6 +22,10 @@ add_library(ProcessNetworkMonitor SHARED
     src/NetworkEventParser.cpp
     src/NetworkEventParser.h
     src/NetworkModels.h
+    src/NetworkConnections.cpp
+    src/NetworkConnections.h
+    src/ConnectionDetailsDialog.cpp
+    src/ConnectionDetailsDialog.h
 )
 
 target_compile_features(ProcessNetworkMonitor PRIVATE cxx_std_20)
@@ -32,7 +36,7 @@ target_compile_definitions(ProcessNetworkMonitor PRIVATE
     NOMINMAX
 )
 target_include_directories(ProcessNetworkMonitor PRIVATE include src)
-target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme shell32 ole32)
+target_link_libraries(ProcessNetworkMonitor PRIVATE user32 gdi32 dwmapi advapi32 gdiplus uxtheme shell32 ole32 iphlpapi ws2_32 comctl32)
 
 if(MSVC)
     target_compile_options(ProcessNetworkMonitor PRIVATE /W4 /permissive- /utf-8 /EHsc)
@@ -72,11 +76,13 @@ add_executable(NetworkCoreTests
     src/NetworkEventParser.cpp
     src/NetworkEventParser.h
     src/NetworkModels.h
+    src/NetworkConnections.cpp
+    src/NetworkConnections.h
 )
 target_compile_features(NetworkCoreTests PRIVATE cxx_std_20)
 target_compile_definitions(NetworkCoreTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(NetworkCoreTests PRIVATE src)
-target_link_libraries(NetworkCoreTests PRIVATE advapi32)
+target_link_libraries(NetworkCoreTests PRIVATE advapi32 iphlpapi ws2_32)
 add_test(NAME NetworkCoreTests COMMAND NetworkCoreTests)
 
 if(MSVC)

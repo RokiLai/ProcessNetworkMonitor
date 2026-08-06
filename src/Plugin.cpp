@@ -5,7 +5,7 @@
 #include <array>
 
 ProcessNetworkPlugin::ProcessNetworkPlugin() : item_(*this) {
-    DiagnosticLog("plugin instance constructed version=0.3.1");
+    DiagnosticLog("plugin instance constructed version=0.3.3");
 }
 
 ProcessNetworkPlugin& ProcessNetworkPlugin::Instance() {
@@ -22,8 +22,10 @@ void ProcessNetworkPlugin::OnInitialize(ITrafficMonitor* app) {
     app_ = app;
     grouping_mode_ = LoadProcessGroupingMode();
     font_size_ = LoadFlyoutFontSize();
+    corner_radius_ = LoadFlyoutCornerRadius();
     flyout_.SetGroupingMode(grouping_mode_);
     flyout_.SetFontSize(font_size_);
+    flyout_.SetCornerRadius(corner_radius_);
     collector_.Start();
 }
 
@@ -31,14 +33,16 @@ ITMPlugin::OptionReturn ProcessNetworkPlugin::ShowOptionsDialog(void* hParent) {
     unsigned int retention_days = DiagnosticLogRetentionDays();
     std::wstring log_directory = DiagnosticLogDirectory();
     const bool changed = ShowSettingsDialog(
-        static_cast<HWND>(hParent), grouping_mode_, retention_days, font_size_, log_directory);
+        static_cast<HWND>(hParent), grouping_mode_, retention_days, font_size_, corner_radius_, log_directory);
     if (changed) {
         flyout_.SetGroupingMode(grouping_mode_);
         flyout_.SetFontSize(font_size_);
+        flyout_.SetCornerRadius(corner_radius_);
         DiagnosticLog("settings changed grouping=" +
             std::to_string(static_cast<int>(grouping_mode_)) +
             " retention_days=" + std::to_string(retention_days) +
-            " font_size=" + std::to_string(font_size_));
+            " font_size=" + std::to_string(font_size_) +
+            " corner_radius=" + std::to_string(corner_radius_));
         DiagnosticLog(L"settings log_directory=" + log_directory);
     }
     return changed ? OR_OPTION_CHANGED : OR_OPTION_UNCHANGED;

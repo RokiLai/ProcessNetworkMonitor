@@ -219,7 +219,9 @@ NetworkCollector::ProcessIdentity NetworkCollector::ResolveProcessIdentity(std::
         if (auto found = process_identities_.find(pid); found != process_identities_.end()) {
             return found->second;
         }
-        return {L"PID " + std::to_wstring(pid), 0, 0};
+        ProcessIdentity identity{L"PID " + std::to_wstring(pid), 0, 0};
+        process_identities_[pid] = identity;
+        return identity;
     }
     std::unique_ptr<void, decltype(&CloseHandle)> process(raw_process, CloseHandle);
 
@@ -239,6 +241,9 @@ NetworkCollector::ProcessIdentity NetworkCollector::ResolveProcessIdentity(std::
         std::wstring full_path(path.data(), length);
         const std::size_t separator = full_path.find_last_of(L"\\/");
         name = separator == std::wstring::npos ? full_path : full_path.substr(separator + 1);
+    }
+    if (name.empty()) {
+        name = L"PID " + std::to_wstring(pid);
     }
 
     ProcessIdentity identity{std::move(name), creation_time, 0};
@@ -307,7 +312,12 @@ ProcessNetworkSnapshot NetworkCollector::TakeSnapshot() {
         auto ppid_it = ppid_map.find(pid);
         std::uint32_t ppid = (ppid_it != ppid_map.end()) ? ppid_it->second : 0;
         identity.ppid = ppid;
-        process_identities_[pid].ppid = ppid;
+        if (auto it = process_identities_.find(pid); it != process_identities_.end()) {
+            it->second.ppid = ppid;
+        }
+        if (identity.name.empty()) {
+            identity.name = L"PID " + std::to_wstring(pid);
+        }
 
         snapshot.push_back(ProcessNetworkRate{
             pid, ppid, std::move(identity.name), identity.creation_time, up, down});
