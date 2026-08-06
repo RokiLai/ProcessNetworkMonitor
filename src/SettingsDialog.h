@@ -11,4 +11,5 @@ bool ShowSettingsDialog(
     ProcessGroupingMode& grouping_mode,
     unsigned int& retention_days,
     int& font_size,
+    int& corner_radius,
     std::wstring& log_directory);

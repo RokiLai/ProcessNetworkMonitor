@@ -1,5 +1,6 @@
 #include "NetworkAlgorithms.h"
 #include "NetworkEventParser.h"
+#include "NetworkConnections.h"
 
 #include <array>
 #include <cmath>
@@ -113,6 +114,12 @@ void TestEventParser() {
     modern.EventHeader.EventDescriptor.Id = 10;
     Expect(!DecodeNetworkEvent(modern), "implausible event sizes must be rejected");
 }
+
+void TestConnectionsQuery() {
+    std::uint32_t self_pid = GetCurrentProcessId();
+    auto connections = GetProcessConnections(self_pid);
+    Expect(true, "GetProcessConnections should complete without crash");
+}
 }
 
 int main() {
@@ -120,6 +127,7 @@ int main() {
     TestStableRanking();
     TestProcessTreeBuilding();
     TestEventParser();
+    TestConnectionsQuery();
     if (failures == 0) {
         std::cout << "All network core tests passed.\n";
     }

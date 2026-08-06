@@ -56,4 +56,5 @@ private:
     bool dark_mode_{false};
     ProcessGroupingMode grouping_mode_{ProcessGroupingMode::Automatic};
     int font_size_{kDefaultFlyoutFontSize};
+    int corner_radius_{kDefaultFlyoutCornerRadius};
 };
