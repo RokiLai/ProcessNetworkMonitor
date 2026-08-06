@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ProcessNetworkMonitor VERSION 0.3.1 LANGUAGES CXX)
+project(ProcessNetworkMonitor VERSION 0.3.2 LANGUAGES CXX)
 
 enable_testing()
 

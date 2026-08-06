@@ -18,10 +18,10 @@ ProcessNetworkMonitor 是 TrafficMonitor 的 Windows 插件：在任务栏显示
 
 ## 版本状态
 
-- 最新正式版：[`v0.3.1`](https://github.com/RokiLai/ProcessNetworkMonitor/releases/tag/v0.3.1)
-- 当前源码版本：`0.3.1`
+- 最新正式版：[`v0.3.2`](https://github.com/RokiLai/ProcessNetworkMonitor/releases/tag/v0.3.2)
+- 当前源码版本：`0.3.2`
 
-`0.3.1` 修复 ETW 会话停止时覆盖启动配置导致采集器无法正常重启的问题，增加诊断日志、日志保留策略和进程分组选项，并改进设置窗口布局与保存反馈。
+`0.3.2` 新增悬浮窗字体大小自定义设置（14～32 像素）并自动适配弹窗组件与布局，同时提升插件设置保存和 UI 加载稳定性。
 
 ## 安装
 
@@ -60,7 +60,7 @@ cmake --build build --config Release --target CollectorSmoke
 也可以直接运行不依赖实时 ETW 权限的核心单元测试：
 
 ```powershell
-& "C:\Program Files\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 ## 使用与排错
